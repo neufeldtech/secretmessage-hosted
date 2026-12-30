@@ -1,0 +1,373 @@
+use crate::crypto::MAX_SECRET_CHARS;
+use crate::slack_models::{
+    ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MODAL_CALLBACK_ID,
+};
+use serde_json::{json, Map, Value};
+
+pub const SECRET_TEXT_BLOCK_ID: &str = "secret_text_block";
+pub const SECRET_TEXT_ACTION_ID: &str = "secret_text_input";
+pub const EXPIRY_DATE_BLOCK_ID: &str = "expiry_date_block";
+pub const EXPIRY_DATE_ACTION_ID: &str = "expiry_date_input";
+
+/// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
+pub const MAX_BLOCK_TEXT_CHARS: usize = 2_900;
+
+const ACCENT_COLOR: &str = "#6D5692";
+const ERROR_COLOR: &str = "#E01E5A";
+
+/// Builds the Block Kit modal opened when `/secret` is invoked without inline text.
+pub fn build_create_secret_modal(response_url: &str, initial_date: &str) -> Value {
+    let private_metadata = serde_json::to_string(&ModalMetadata {
+        response_url: response_url.to_string(),
+    })
+    .unwrap_or_default();
+
+    json!({
+        "type": "modal",
+        "callback_id": MODAL_CALLBACK_ID,
+        "title": {
+            "type": "plain_text",
+            "text": "Send a Secret"
+        },
+        "submit": {
+            "type": "plain_text",
+            "text": "Send"
+        },
+        "close": {
+            "type": "plain_text",
+            "text": "Cancel"
+        },
+        "private_metadata": private_metadata,
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": SECRET_TEXT_BLOCK_ID,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Secret message"
+                },
+                "hint": {
+                    "type": "plain_text",
+                    "text": format!("Max {} characters. Deleted immediately after being read once.", MAX_SECRET_CHARS)
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": SECRET_TEXT_ACTION_ID,
+                    "multiline": true,
+                    "max_length": MAX_SECRET_CHARS,
+                    "placeholder": {
+                        "type": "plain_text",
+                        "text": "Enter your secret..."
+                    }
+                }
+            },
+            {
+                "type": "input",
+                "block_id": EXPIRY_DATE_BLOCK_ID,
+                "optional": false,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Expiry date (UTC)"
+                },
+                "hint": {
+                    "type": "plain_text",
+                    "text": "Unopened secrets expire at 23:59 UTC (maximum 30 days from today)."
+                },
+                "element": {
+                    "type": "datepicker",
+                    "action_id": EXPIRY_DATE_ACTION_ID,
+                    "initial_date": initial_date
+                }
+            }
+        ]
+    })
+}
+
+/// Builds a Slack modal inline-validation error response.
+pub fn build_modal_validation_errors(errors: &[(&str, &str)]) -> Value {
+    let mut map = Map::new();
+    for (block_id, msg) in errors {
+        map.insert((*block_id).to_string(), Value::String((*msg).to_string()));
+    }
+    json!({
+        "response_action": "errors",
+        "errors": Value::Object(map)
+    })
+}
+
+/// Builds the channel "envelope" message wrapping Block Kit blocks inside a colored attachment.
+pub fn build_secret_envelope(
+    sender_user_id: &str,
+    sender_user_name: &str,
+    secret_id: &str,
+    expires_at_unix: i64,
+) -> Value {
+    let sender_label = if !sender_user_id.is_empty() {
+        format!("<@{sender_user_id}>")
+    } else if !sender_user_name.is_empty() {
+        sender_user_name.to_string()
+    } else {
+        "Someone".to_string()
+    };
+
+    let fallback = format!(
+        "{} sent a secret message",
+        if !sender_user_name.is_empty() {
+            sender_user_name
+        } else {
+            "Someone"
+        }
+    );
+
+    json!({
+        "response_type": "in_channel",
+        "text": fallback,
+        "attachments": [
+            {
+                "color": ACCENT_COLOR,
+                "blocks": [
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": format!(":lock: *{sender_label} sent a secret message*")
+                        }
+                    },
+                    {
+                        "type": "actions",
+                        "elements": [
+                            {
+                                "type": "button",
+                                "style": "primary",
+                                "action_id": ACTION_READ_SECRET,
+                                "text": {
+                                    "type": "plain_text",
+                                    "text": ":envelope: Read message",
+                                    "emoji": true
+                                },
+                                "value": secret_id
+                            }
+                        ]
+                    },
+                    {
+                        "type": "context",
+                        "elements": [
+                            {
+                                "type": "mrkdwn",
+                                "text": format!("One-time message · Expires <!date^{expires_at_unix}^{{date_pretty}} at {{time}}|timestamp {expires_at_unix}>")
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// Builds the ephemeral revealed secret message with plain-text chunking up to 10,000 chars.
+pub fn build_revealed_secret_ephemeral(secret_text: &str) -> Value {
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*:unlock: Secret message*"
+        }
+    })];
+
+    for chunk in chunk_secret_text(secret_text, MAX_BLOCK_TEXT_CHARS) {
+        blocks.push(json!({
+            "type": "section",
+            "text": {
+                "type": "plain_text",
+                "text": chunk,
+                "emoji": false
+            }
+        }));
+    }
+
+    blocks.push(json!({
+        "type": "context",
+        "elements": [
+            {
+                "type": "mrkdwn",
+                "text": "This secret has been permanently deleted from storage. It is only visible to you and will disappear when Slack reloads."
+            }
+        ]
+    }));
+
+    blocks.push(json!({
+        "type": "actions",
+        "elements": [
+            {
+                "type": "button",
+                "style": "danger",
+                "action_id": ACTION_DELETE_EPHEMERAL,
+                "text": {
+                    "type": "plain_text",
+                    "text": ":x: Delete message",
+                    "emoji": true
+                },
+                "value": "delete"
+            }
+        ]
+    }));
+
+    json!({
+        "response_type": "ephemeral",
+        "text": "Secret message",
+        "attachments": [
+            {
+                "color": ACCENT_COLOR,
+                "blocks": blocks
+            }
+        ]
+    })
+}
+
+/// Builds a Block Kit ephemeral error message.
+pub fn build_error_ephemeral(title: &str, message: &str) -> Value {
+    json!({
+        "response_type": "ephemeral",
+        "text": title,
+        "attachments": [
+            {
+                "color": ERROR_COLOR,
+                "blocks": [
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": format!("*{title}*\n{message}")
+                        }
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// Builds a Slack `response_url` payload that deletes the source message.
+pub fn build_delete_original() -> Value {
+    json!({
+        "delete_original": true
+    })
+}
+
+/// Splits UTF-8 text into contiguous chunks of at most `max_chars` Unicode scalar values.
+///
+/// Prefers breaking after a newline or whitespace in the second half of the window so
+/// formatting stays readable while guaranteeing `chunks.concat() == input`.
+pub fn chunk_secret_text(input: &str, max_chars: usize) -> Vec<String> {
+    if input.is_empty() {
+        return vec![String::new()];
+    }
+    let limit = max_chars.max(1);
+    let mut chunks = Vec::new();
+    let mut remaining = input;
+
+    while !remaining.is_empty() {
+        let total_chars = remaining.chars().count();
+        if total_chars <= limit {
+            chunks.push(remaining.to_string());
+            break;
+        }
+
+        let min_break = limit / 2;
+        let mut last_newline_end: Option<usize> = None;
+        let mut last_ws_end: Option<usize> = None;
+        let mut hard_end: usize = remaining.len();
+
+        for (char_idx, (byte_idx, ch)) in remaining.char_indices().enumerate() {
+            if char_idx == limit {
+                hard_end = byte_idx;
+                break;
+            }
+            if char_idx + 1 >= min_break {
+                let end = byte_idx + ch.len_utf8();
+                if ch == '\n' {
+                    last_newline_end = Some(end);
+                } else if ch.is_whitespace() {
+                    last_ws_end = Some(end);
+                }
+            }
+        }
+
+        let split_at = last_newline_end.or(last_ws_end).unwrap_or(hard_end);
+        chunks.push(remaining[..split_at].to_string());
+        remaining = &remaining[split_at..];
+    }
+
+    chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunks_10k_ascii_and_unicode_without_loss() {
+        let ascii = format!(
+            "{}\n{}\n{}",
+            "a".repeat(2_800),
+            "b".repeat(3_500),
+            "c".repeat(3_698)
+        );
+        assert_eq!(ascii.chars().count(), 10_000);
+        let chunks = chunk_secret_text(&ascii, MAX_BLOCK_TEXT_CHARS);
+        assert!(chunks.len() >= 4);
+        assert_eq!(chunks.concat(), ascii);
+        for c in &chunks {
+            assert!(c.chars().count() <= MAX_BLOCK_TEXT_CHARS);
+        }
+
+        let emojis = "🔐".repeat(MAX_SECRET_CHARS);
+        let emoji_chunks = chunk_secret_text(&emojis, MAX_BLOCK_TEXT_CHARS);
+        assert_eq!(emoji_chunks.concat(), emojis);
+        for c in &emoji_chunks {
+            assert!(c.chars().count() <= MAX_BLOCK_TEXT_CHARS);
+        }
+    }
+
+    #[test]
+    fn revealed_secret_uses_plain_text_sections_under_slack_limit() {
+        let secret = format!("<!channel> *bold* {}", "x".repeat(9_900));
+        let msg = build_revealed_secret_ephemeral(&secret);
+        assert_eq!(msg["response_type"], "ephemeral");
+
+        let blocks = msg["attachments"][0]["blocks"].as_array().unwrap();
+        let mut reconstructed = String::new();
+        for block in blocks {
+            if block["type"] == "section" && block["text"]["type"] == "plain_text" {
+                assert_eq!(block["text"]["emoji"], false);
+                let text = block["text"]["text"].as_str().unwrap();
+                assert!(text.chars().count() <= 3_000);
+                reconstructed.push_str(text);
+            }
+        }
+        assert_eq!(reconstructed, secret);
+    }
+
+    #[test]
+    fn envelope_uses_block_kit_and_accent_color() {
+        let env = build_secret_envelope("U123", "alice", "tok_abc", 1_800_000_000);
+        assert_eq!(env["response_type"], "in_channel");
+        assert_eq!(env["attachments"][0]["color"], "#6D5692");
+        let blocks = env["attachments"][0]["blocks"].as_array().unwrap();
+        assert_eq!(blocks[1]["type"], "actions");
+        assert_eq!(blocks[1]["elements"][0]["action_id"], ACTION_READ_SECRET);
+        assert_eq!(blocks[1]["elements"][0]["value"], "tok_abc");
+    }
+
+    #[test]
+    fn modal_sets_max_length_and_metadata() {
+        let modal = build_create_secret_modal("https://hooks.slack.com/commands/1", "2027-01-06");
+        assert_eq!(modal["callback_id"], MODAL_CALLBACK_ID);
+        assert_eq!(
+            modal["blocks"][0]["element"]["max_length"],
+            MAX_SECRET_CHARS
+        );
+        let meta: ModalMetadata =
+            serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
+        assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
+    }
+}

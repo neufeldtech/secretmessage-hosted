@@ -1,0 +1,28 @@
+# Build & package output
+/target
+/build
+/node_modules
+/.wrangler
+/dist
+*.tar.gz
+*.sha256
+
+# Local secrets & per-instance config overrides
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+wrangler.local.jsonc
+wrangler.local.toml
+wrangler.prebuilt.local.jsonc
+*.local.jsonc
+slack/manifest.yaml
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~

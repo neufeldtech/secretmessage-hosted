@@ -1,0 +1,297 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use thiserror::Error;
+use url::Url;
+
+pub const ACTION_READ_SECRET: &str = "read_secret";
+pub const ACTION_DELETE_EPHEMERAL: &str = "delete_ephemeral";
+pub const MODAL_CALLBACK_ID: &str = "create_secret_modal";
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SlackError {
+    #[error("missing required field: {0}")]
+    MissingField(&'static str),
+    #[error("invalid interaction payload JSON")]
+    InvalidPayloadJson,
+    #[error("unsupported interaction type")]
+    UnsupportedInteractionType,
+    #[error("invalid response_url")]
+    InvalidResponseUrl,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub command: String,
+    pub text: String,
+    pub team_id: String,
+    pub user_id: String,
+    pub user_name: String,
+    pub trigger_id: String,
+    pub response_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SlackTeam {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SlackUser {
+    pub id: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl SlackUser {
+    pub fn display_name(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.username.as_deref().filter(|s| !s.is_empty()))
+            .unwrap_or(&self.id)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct BlockAction {
+    pub action_id: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ViewPayload {
+    #[serde(default)]
+    pub callback_id: String,
+    #[serde(default)]
+    pub private_metadata: String,
+    #[serde(default)]
+    pub state: Option<ViewState>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ViewState {
+    #[serde(default)]
+    pub values: HashMap<String, HashMap<String, Value>>,
+}
+
+impl ViewPayload {
+    pub fn get_text_value(&self, block_id: &str, action_id: &str) -> Option<String> {
+        self.state
+            .as_ref()?
+            .values
+            .get(block_id)?
+            .get(action_id)?
+            .get("value")?
+            .as_str()
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn get_selected_date(&self, block_id: &str, action_id: &str) -> Option<String> {
+        self.state
+            .as_ref()?
+            .values
+            .get(block_id)?
+            .get(action_id)?
+            .get("selected_date")?
+            .as_str()
+            .map(ToOwned::to_owned)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModalMetadata {
+    pub response_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type")]
+pub enum InteractionPayload {
+    #[serde(rename = "block_actions")]
+    BlockActions {
+        team: SlackTeam,
+        user: SlackUser,
+        #[serde(default)]
+        response_url: Option<String>,
+        #[serde(default)]
+        actions: Vec<BlockAction>,
+    },
+    #[serde(rename = "view_submission")]
+    ViewSubmission {
+        team: SlackTeam,
+        user: SlackUser,
+        view: ViewPayload,
+    },
+}
+
+/// Parses a Slack slash command `application/x-www-form-urlencoded` body.
+pub fn parse_slash_command(form_body: &str) -> Result<SlashCommand, SlackError> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for (k, v) in url::form_urlencoded::parse(form_body.as_bytes()) {
+        map.insert(k.into_owned(), v.into_owned());
+    }
+
+    let command = map
+        .remove("command")
+        .filter(|s| !s.is_empty())
+        .ok_or(SlackError::MissingField("command"))?;
+    let team_id = map
+        .remove("team_id")
+        .filter(|s| !s.is_empty())
+        .ok_or(SlackError::MissingField("team_id"))?;
+    let response_url = map
+        .remove("response_url")
+        .filter(|s| !s.is_empty())
+        .ok_or(SlackError::MissingField("response_url"))?;
+
+    Ok(SlashCommand {
+        command,
+        text: map.remove("text").unwrap_or_default(),
+        team_id,
+        user_id: map.remove("user_id").unwrap_or_default(),
+        user_name: map.remove("user_name").unwrap_or_default(),
+        trigger_id: map.remove("trigger_id").unwrap_or_default(),
+        response_url,
+    })
+}
+
+/// Extracts and parses the JSON `payload` field from a Slack interactive webhook form body.
+pub fn extract_interaction_payload(form_body: &str) -> Result<InteractionPayload, SlackError> {
+    let payload_json = url::form_urlencoded::parse(form_body.as_bytes())
+        .find(|(k, _)| k == "payload")
+        .map(|(_, v)| v.into_owned())
+        .ok_or(SlackError::MissingField("payload"))?;
+
+    let raw: Value =
+        serde_json::from_str(&payload_json).map_err(|_| SlackError::InvalidPayloadJson)?;
+
+    match raw.get("type").and_then(Value::as_str) {
+        Some("block_actions") | Some("view_submission") => {
+            serde_json::from_value(raw).map_err(|_| SlackError::InvalidPayloadJson)
+        }
+        Some(_) => Err(SlackError::UnsupportedInteractionType),
+        None => Err(SlackError::InvalidPayloadJson),
+    }
+}
+
+/// Validates that a Slack `response_url` strictly uses `https://hooks.slack.com/`.
+pub fn validate_response_url(raw_url: &str) -> Result<(), SlackError> {
+    let parsed = Url::parse(raw_url).map_err(|_| SlackError::InvalidResponseUrl)?;
+    if parsed.scheme() != "https" {
+        return Err(SlackError::InvalidResponseUrl);
+    }
+    if parsed.host_str() != Some("hooks.slack.com") {
+        return Err(SlackError::InvalidResponseUrl);
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SlackError::InvalidResponseUrl);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_slash_command_form_body() {
+        let body = "command=%2Fsecret&text=hello+world+%F0%9F%94%90&team_id=T123&user_id=U456&user_name=alice&trigger_id=trig1&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT123%2F1%2Fabc";
+        let cmd = parse_slash_command(body).unwrap();
+        assert_eq!(cmd.command, "/secret");
+        assert_eq!(cmd.text, "hello world 🔐");
+        assert_eq!(cmd.team_id, "T123");
+        assert_eq!(cmd.user_id, "U456");
+        assert_eq!(cmd.user_name, "alice");
+        assert_eq!(cmd.trigger_id, "trig1");
+        assert!(validate_response_url(&cmd.response_url).is_ok());
+    }
+
+    #[test]
+    fn parses_block_actions_payload() {
+        let payload = serde_json::json!({
+            "type": "block_actions",
+            "team": { "id": "T123" },
+            "user": { "id": "U456", "username": "alice" },
+            "response_url": "https://hooks.slack.com/actions/T123/1/xyz",
+            "actions": [{
+                "action_id": ACTION_READ_SECRET,
+                "value": "secret-token-value"
+            }]
+        });
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        match extract_interaction_payload(&form).unwrap() {
+            InteractionPayload::BlockActions {
+                team,
+                user,
+                response_url,
+                actions,
+            } => {
+                assert_eq!(team.id, "T123");
+                assert_eq!(user.display_name(), "alice");
+                assert!(response_url
+                    .unwrap()
+                    .starts_with("https://hooks.slack.com/"));
+                assert_eq!(actions[0].action_id, ACTION_READ_SECRET);
+                assert_eq!(actions[0].value.as_deref(), Some("secret-token-value"));
+            }
+            _ => panic!("expected BlockActions"),
+        }
+    }
+
+    #[test]
+    fn parses_view_submission_payload_and_nullable_date() {
+        let payload = serde_json::json!({
+            "type": "view_submission",
+            "team": { "id": "T123" },
+            "user": { "id": "U456", "name": "Alice" },
+            "view": {
+                "callback_id": MODAL_CALLBACK_ID,
+                "private_metadata": "{\"response_url\":\"https://hooks.slack.com/commands/T123/1/a\"}",
+                "state": {
+                    "values": {
+                        "secret_text_block": {
+                            "secret_text_input": { "type": "plain_text_input", "value": "my secret" }
+                        },
+                        "expiry_date_block": {
+                            "expiry_date_input": { "type": "datepicker", "selected_date": null }
+                        }
+                    }
+                }
+            }
+        });
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        match extract_interaction_payload(&form).unwrap() {
+            InteractionPayload::ViewSubmission { team, user, view } => {
+                assert_eq!(team.id, "T123");
+                assert_eq!(user.display_name(), "Alice");
+                assert_eq!(
+                    view.get_text_value("secret_text_block", "secret_text_input")
+                        .as_deref(),
+                    Some("my secret")
+                );
+                assert_eq!(
+                    view.get_selected_date("expiry_date_block", "expiry_date_input"),
+                    None
+                );
+            }
+            _ => panic!("expected ViewSubmission"),
+        }
+    }
+
+    #[test]
+    fn validates_response_url_against_ssrf() {
+        assert!(validate_response_url("https://hooks.slack.com/commands/T1/2/3").is_ok());
+        assert!(validate_response_url("https://hooks.slack.com/actions/T1/2/3").is_ok());
+        assert!(validate_response_url("http://hooks.slack.com/commands/T1/2/3").is_err());
+        assert!(validate_response_url("https://evil.example.com/commands").is_err());
+        assert!(validate_response_url("https://hooks.slack.com.evil.com/commands").is_err());
+        assert!(validate_response_url("https://user:pass@hooks.slack.com/commands").is_err());
+    }
+}

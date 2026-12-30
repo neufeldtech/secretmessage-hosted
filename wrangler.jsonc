@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "secretmessage",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-30",
+  "build": {
+    "command": "./scripts/build.sh"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "secretmessage-db",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "0 3 * * *"
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "SLACK_COMMAND": "/secret"
+  }
+}

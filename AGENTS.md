@@ -1,0 +1,143 @@
+# AGENTS.md — Setup, Operations & Contribution Guide
+
+This file is the authoritative runbook for coding agents helping a user deploy, configure, verify, update, or modify **secretmessage-hosted**.
+
+## Architecture Summary
+
+- **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
+- **Storage:** Cloudflare D1 (`DB` binding), single table `secrets` (`migrations/0001_init.sql`). Zero Slack tokens or workspace credentials are ever stored in D1.
+- **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). No OAuth v2 routes.
+- **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
+- **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
+- **Endpoints:**
+  - `GET /` — Minimal status page.
+  - `GET /setup` — Read-only guided setup page with a live 1-click Slack App Manifest deep link derived from the request origin. Never accepts secrets over HTTP.
+  - `GET /health` — JSON health check (`{ status, version, d1, configured, missing_secrets }`).
+  - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`).
+  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`).
+
+## Security Rules (Non-Negotiable)
+
+1. **Never** print, echo, commit, or write `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, or `APP_ENCRYPTION_KEY` to logs, source files, or shell history arguments. Always pass secrets to `wrangler secret put` via stdin.
+2. **Never** log secret plaintext, `secret_id`, or raw Slack webhook payloads.
+3. **Never** commit `wrangler.local.jsonc`, `.dev.vars`, `slack/manifest.yaml`, or `build/`.
+4. Use the project-local Wrangler v4 binary (`./node_modules/.bin/wrangler` or `npx wrangler`), **never** a stale global `wrangler` v2/v3 install.
+5. Do **not** add `strip = true` to `[profile.release]` in `Cargo.toml` (`worker-build` requires custom sections).
+
+---
+
+## Agent Runbook: Deploy from Scratch (99% Automated)
+
+Follow these steps in order. Only ask the human for the two Slack values at Step 6 (and browser login if `wrangler whoami` fails).
+
+### Step 1: Preflight Checks
+```bash
+node --version          # Requires Node.js 20+ (Wrangler v4)
+npm install             # Installs local wrangler v4 from lockfile
+npx wrangler whoami     # If not logged in, instruct the human to run `npx wrangler login`
+```
+
+Check whether Rust is needed:
+- **Fast path (recommended if the user doesn't have Rust or wants ~15s deploys):** Use prebuilt WASM releases (`./scripts/deploy-prebuilt.sh`). Zero local Rust toolchain required!
+- **Source path (if customizing code or deploying a fork):** Requires `rustc` 1.91+, `wasm32-unknown-unknown`, and `worker-build` 0.10.0 (`./scripts/build.sh` installs them automatically if missing).
+
+### Step 2: Create D1 Database & Local Config (Idempotent)
+```bash
+./scripts/setup-config.sh
+# Optional flags: --name my-secretmessage --db-name my-secretmessage-db --command /secret
+```
+This creates (or reuses) the D1 database, writes gitignored `wrangler.local.jsonc` with the real `database_id`, and runs `migrations/0001_init.sql` remotely.
+
+### Step 3: Auto-Generate and Set `APP_ENCRYPTION_KEY`
+Generate a strong random 256-bit key and pipe it directly to Cloudflare without printing it:
+```bash
+openssl rand -base64 32 | ./node_modules/.bin/wrangler secret put APP_ENCRYPTION_KEY -c wrangler.local.jsonc
+```
+*(If `openssl` is unavailable, use `node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))"`.)*
+
+### Step 4: Deploy the Worker
+- **Prebuilt WASM (fast, zero Rust):**
+  ```bash
+  ./scripts/deploy-prebuilt.sh
+  ```
+- **From source:**
+  ```bash
+  ./scripts/build.sh && ./node_modules/.bin/wrangler deploy -c wrangler.local.jsonc
+  ```
+
+Capture the deployed Worker URL printed by Wrangler (e.g. `https://secretmessage.<subdomain>.workers.dev`).
+
+### Step 5: Emit the 1-Click Slack App Setup Link
+Tell the human to open:
+```text
+<WORKER_URL>/setup
+```
+That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, and the single minimal bot scope `commands`.
+
+Ask the human to:
+1. Click **Create Slack App from Manifest** → select their Slack workspace → click **Create**.
+2. Click **Install to Workspace** → **Allow**.
+3. Copy these **two values** (or set them themselves using the commands on `/setup`):
+   - **Signing Secret** (*Basic Information → App Credentials*)
+   - **Bot User OAuth Token** (*OAuth & Permissions → starts with `xoxb-`*)
+
+### Step 6: Set the Two Slack Secrets (via stdin)
+Once provided (or run directly by the user):
+```bash
+printf '%s' "$SLACK_SIGNING_SECRET" | ./node_modules/.bin/wrangler secret put SLACK_SIGNING_SECRET -c wrangler.local.jsonc
+printf '%s' "$SLACK_BOT_TOKEN" | ./node_modules/.bin/wrangler secret put SLACK_BOT_TOKEN -c wrangler.local.jsonc
+```
+
+*(Never echo these variables back into logs or chat.)*
+
+### Step 7: Verify with `doctor.sh`
+```bash
+./scripts/doctor.sh <WORKER_URL>
+```
+If `SLACK_BOT_TOKEN` is still available in the environment, run:
+```bash
+SLACK_BOT_TOKEN="$SLACK_BOT_TOKEN" ./scripts/doctor.sh <WORKER_URL>
+```
+That verifies `GET /health` (`d1: "ok"`, `configured: true`), confirms unsigned `POST /slash` returns `401`, validates the bot token via Slack's `auth.test`, and prints the workspace `team_id`.
+
+### Step 8: Optionally Pin `ALLOWED_TEAM_ID`
+Offer to add `"ALLOWED_TEAM_ID": "<team_id>"` under `"vars"` in `wrangler.local.jsonc` and redeploy so the Worker rejects webhooks from any other Slack workspace.
+
+---
+
+## Update & Customization Flows
+
+### Updating a Prebuilt Install
+```bash
+./scripts/deploy-prebuilt.sh
+# Or pin a release tag:
+./scripts/deploy-prebuilt.sh --version v0.2.0
+```
+Existing Worker secrets are untouched; only new D1 migrations are applied.
+
+### Updating a GitHub Fork
+1. Click **Sync fork** on GitHub (or `git fetch upstream && git merge upstream/main && git push`).
+2. If the fork configured `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` GitHub secrets (and optional `D1_DATABASE_ID` / `WORKER_NAME` repo variables), `.github/workflows/deploy.yml` automatically builds (with Cargo cache), migrates D1, and deploys.
+
+### Updating a "Deploy to Cloudflare" Standalone Clone
+```bash
+./scripts/update-upstream.sh
+git push
+```
+Cloudflare Workers Builds automatically rebuilds and redeploys on push.
+
+### Switching from Prebuilt to Custom Source Builds
+At any time, edit Rust code under `crates/`, run `./scripts/build.sh && ./node_modules/.bin/wrangler deploy -c wrangler.local.jsonc`. Same Worker, same D1 database, same secrets — zero downtime or Slack reconfiguration needed.
+
+---
+
+## Local Verification Commands
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test                                         # Fast native core unit tests
+./scripts/build.sh                                 # Release WASM build
+npx wrangler deploy --dry-run                      # Validate source config & bundle
+npx wrangler deploy --dry-run -c wrangler.prebuilt.jsonc
+```

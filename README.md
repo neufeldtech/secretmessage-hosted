@@ -1,0 +1,120 @@
+# Secret Message (Self-Hosted)
+
+Send one-time, self-destructing secret messages in Slack — rewritten in **Rust**, running natively on **Cloudflare Workers + D1**, and designed to run comfortably on the **Cloudflare Workers Free plan**.
+
+> **1 Worker → 1 Slack Workspace.** No OAuth flow, no Slack tokens stored in D1, minimal single `commands` bot scope, and split-key AES-256-GCM encryption with atomic burn-on-read.
+
+---
+
+## Option 1: Let an AI Agent Set It Up (Fastest — ~99% Automated)
+
+Paste this prompt into Claude Code, Codex, Cursor, Antigravity, or any terminal-capable coding agent:
+
+```text
+Clone https://github.com/neufeldtech/secretmessage-hosted and follow AGENTS.md
+to deploy my own single-workspace Secret Message Slack app on Cloudflare Workers
+using prebuilt WASM (no local Rust needed). Walk me through only the Slack click
+steps when my Worker /setup URL is ready, then verify with scripts/doctor.sh.
+```
+
+---
+
+## Option 2: 1-Click Deploy to Cloudflare
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/neufeldtech/secretmessage-hosted)
+
+1. Click **Deploy to Cloudflare** — Cloudflare clones the repo to your GitHub account, compiles Rust via Workers Builds, auto-provisions D1, and deploys. *(Note: cold Rust builds take ~4–6 minutes on Workers Builds, well within the 3,000 free build minutes/month.)*
+2. Generate and set `APP_ENCRYPTION_KEY`:
+   ```bash
+   openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY
+   ```
+3. Visit `https://<your-worker>.workers.dev/setup` and click **Create Slack App from Manifest**.
+4. Install the app to your Slack workspace and set the 2 Slack secrets:
+   ```bash
+   npx wrangler secret put SLACK_SIGNING_SECRET
+   npx wrangler secret put SLACK_BOT_TOKEN
+   ```
+5. Verify everything:
+   ```bash
+   ./scripts/doctor.sh https://<your-worker>.workers.dev
+   ```
+
+---
+
+## Option 3: Fork + Auto-Deploy via GitHub Actions
+
+1. Fork this repository on GitHub.
+2. Add repository secrets under **Settings → Secrets and variables → Actions**:
+   - `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit + D1 Edit)
+   - `CLOUDFLARE_ACCOUNT_ID`
+3. Optionally add repository variables:
+   - `WORKER_NAME` (default `secretmessage`)
+   - `D1_DATABASE_NAME` (default `secretmessage-db`)
+   - `D1_DATABASE_ID` (your D1 UUID; omit only if auto-creating via wrangler)
+   - `SLACK_COMMAND` (default `/secret`)
+   - `ALLOWED_TEAM_ID` (recommended once installed)
+4. Trigger **Deploy Fork** (or push to `main`). GitHub Actions caches Cargo so repeat deploys take ~45 seconds, and updates are a single **Sync fork** click.
+
+---
+
+## Updating Later
+
+| Install method | How to update |
+| --- | --- |
+| **Prebuilt WASM** | Run `./scripts/deploy-prebuilt.sh` (or `--version vX.Y.Z`) |
+| **GitHub Fork** | Click **Sync fork** on GitHub (auto-deploys if configured) |
+| **Deploy Button clone** | Run `./scripts/update-upstream.sh && git push` |
+
+Switching between prebuilt releases and custom source builds at any time keeps the same Worker, D1 database, secrets, and Slack app.
+
+---
+
+## How It Works (Security & Architecture)
+
+- **Split-key + pepper AES-256-GCM:** Each secret generates a fresh 256-bit `secret_id` (URL-safe base64) and 96-bit nonce via Web Crypto.
+  - The `secret_id` lives **only** inside Slack's button payload — never in D1.
+  - D1 stores only `id_hash = SHA-256("secretmessage:v1:id:" || secret_id)` and `v1:` ciphertext derived via HKDF-SHA256 from `secret_id` + `APP_ENCRYPTION_KEY`.
+  - `id_hash` is bound as GCM Additional Authenticated Data (AAD).
+- **Atomic burn-on-read:** Reading executes `DELETE FROM secrets WHERE id_hash = ?1 RETURNING ciphertext, expires_at`, preventing double-reads and shrinking D1 usage to 1 query per reveal.
+- **Zero-secret logging:** Plaintext, `secret_id`, signing secrets, bot tokens, peppers, and raw webhook payloads are never logged.
+- **SSRF & replay protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window. Outbound `response_url` posts strictly require `https://hooks.slack.com/`.
+- **Minimal Slack scope:** Only `commands` bot scope is requested. No OAuth routes, no `teams` table, no workspace tokens in D1.
+- **Automatic cleanup:** Daily Cron Trigger (`0 3 * * *` UTC) deletes expired rows from D1.
+- **Block Kit UI:** Modern Block Kit modal (up to 10,000 chars, UTC expiry datepicker up to 30 days), colored envelope attachment, and chunked `plain_text` ephemeral reveal (`emoji: false`, preventing accidental `@here` pings or formatting bugs).
+
+---
+
+## Cloudflare Free Plan Fit
+
+| Resource | Free Plan Limit | Typical Small-Team Usage |
+| --- | --- | --- |
+| Worker requests | 100,000 / day | Tens to hundreds / day |
+| CPU time / request | 10 ms | < 1 ms (pure Rust WASM) |
+| D1 reads / day | 5,000,000 / day | Hundreds / day |
+| D1 writes / day | 100,000 / day | Tens to hundreds / day |
+| Cron triggers | 3 / Worker | 1 / Worker (daily sweep) |
+| Worker size | 64 MiB uncompressed | ~0.5–1.5 MiB WASM |
+
+---
+
+## Local Development
+
+```bash
+cp .dev.vars.example .dev.vars   # fill in test/dev values (gitignored)
+npm install
+npm run migrate:local
+./scripts/build.sh
+npx wrangler dev
+```
+
+Run checks:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test
+```
+
+## License
+
+MIT — Copyright (c) 2026 Jordan Neufeld.

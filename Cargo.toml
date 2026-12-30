@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/worker"]
+default-members = ["crates/core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.91"
+repository = "https://github.com/neufeldtech/secretmessage-hosted"
+
+# Note: Do NOT set `strip = true` in release profile; worker-build relies on
+# custom sections during wasm-bindgen / wasm-opt processing.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

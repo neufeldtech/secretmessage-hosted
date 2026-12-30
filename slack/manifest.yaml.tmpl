@@ -1,0 +1,25 @@
+display_information:
+  name: Secret Message
+  description: Send one-time self-destructing secret messages in Slack
+  background_color: "#6D5692"
+features:
+  bot_user:
+    display_name: Secret Message
+    always_online: false
+  slash_commands:
+    - command: __SLACK_COMMAND__
+      url: __APP_URL__/slash
+      description: Send a one-time self-destructing secret message
+      usage_hint: "[message text, or leave blank to open modal]"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - commands
+settings:
+  interactivity:
+    is_enabled: true
+    request_url: __APP_URL__/interactive
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

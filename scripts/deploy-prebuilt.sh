@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+UPSTREAM_REPO="${UPSTREAM_REPO:-neufeldtech/secretmessage-hosted}"
+ASSET_NAME="secretmessage-wasm.tar.gz"
+VERSION=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version)
+      VERSION="$2"; shift 2 ;;
+    --repo)
+      UPSTREAM_REPO="$2"; shift 2 ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      echo "Usage: $0 [--version vX.Y.Z] [--repo owner/name]" >&2
+      exit 1 ;;
+  esac
+done
+
+cd "${REPO_ROOT}"
+
+WRANGLER_BIN="${REPO_ROOT}/node_modules/.bin/wrangler"
+if [ ! -x "${WRANGLER_BIN}" ]; then
+  WRANGLER="npx --yes wrangler@^4"
+else
+  WRANGLER="${WRANGLER_BIN}"
+fi
+
+if [ -n "${VERSION}" ]; then
+  RELEASE_BASE="https://github.com/${UPSTREAM_REPO}/releases/download/${VERSION}"
+else
+  RELEASE_BASE="https://github.com/${UPSTREAM_REPO}/releases/latest/download"
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
+echo "==> Downloading ${ASSET_NAME} from ${RELEASE_BASE}..."
+curl -fsSL -o "${TMP_DIR}/${ASSET_NAME}" "${RELEASE_BASE}/${ASSET_NAME}"
+curl -fsSL -o "${TMP_DIR}/${ASSET_NAME}.sha256" "${RELEASE_BASE}/${ASSET_NAME}.sha256"
+
+echo "==> Verifying SHA-256 checksum..."
+(
+  cd "${TMP_DIR}"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c "${ASSET_NAME}.sha256"
+  else
+    shasum -a 256 -c "${ASSET_NAME}.sha256"
+  fi
+)
+
+echo "==> Extracting prebuilt bundle into build/..."
+rm -rf "${REPO_ROOT}/build"
+tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}"
+cp -R "${TMP_DIR}/build" "${REPO_ROOT}/build"
+
+# Use wrangler.local.jsonc without its `build` block when present so we keep
+# the user's database_id, Worker name, and vars without triggering Rust compilation.
+LOCAL_CONFIG="${REPO_ROOT}/wrangler.local.jsonc"
+DEPLOY_CONFIG="${REPO_ROOT}/wrangler.prebuilt.jsonc"
+if [ -f "${LOCAL_CONFIG}" ]; then
+  DEPLOY_CONFIG="${TMP_DIR}/wrangler.prebuilt.local.jsonc"
+  node -e '
+  const fs = require("fs");
+  const [src, dst] = process.argv.slice(1);
+  const raw = fs.readFileSync(src, "utf8");
+  const cfg = JSON.parse(raw);
+  delete cfg.build;
+  fs.writeFileSync(dst, JSON.stringify(cfg, null, 2) + "\n");
+  ' "${LOCAL_CONFIG}" "${DEPLOY_CONFIG}"
+fi
+
+echo "==> Applying D1 migrations..."
+${WRANGLER} d1 migrations apply DB --remote -c "${DEPLOY_CONFIG}"
+
+echo "==> Deploying prebuilt Worker..."
+${WRANGLER} deploy -c "${DEPLOY_CONFIG}"
+
+echo "==> Prebuilt deployment complete (zero local Rust required)."

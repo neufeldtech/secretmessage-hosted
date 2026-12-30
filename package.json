@@ -1,0 +1,20 @@
+{
+  "name": "secretmessage-hosted",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hostable one-time secret messages for Slack on Cloudflare Workers (Rust + D1)",
+  "license": "MIT",
+  "scripts": {
+    "build": "./scripts/build.sh",
+    "dev": "wrangler dev",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy:prebuilt": "./scripts/deploy-prebuilt.sh",
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "test": "cargo test --workspace --exclude secretmessage-worker",
+    "doctor": "./scripts/doctor.sh"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

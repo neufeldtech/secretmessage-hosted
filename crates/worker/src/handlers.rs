@@ -1,0 +1,586 @@
+use crate::config::{
+    allowed_team_id, config_status, load_secrets, log_error, log_warn, now_unix_secs, random_bytes,
+    slack_command, AppSecrets, APP_VERSION,
+};
+use crate::db::{insert_secret, ping_db, take_secret_atomic};
+use crate::html::{render_home_page, render_setup_page};
+use crate::slack_http::{open_modal, post_response_url};
+use futures_util::StreamExt;
+use secretmessage_core::slack_ui::{
+    EXPIRY_DATE_ACTION_ID, EXPIRY_DATE_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
+};
+use secretmessage_core::{
+    build_create_secret_modal, build_delete_original, build_error_ephemeral,
+    build_modal_validation_errors, build_revealed_secret_ephemeral, build_secret_envelope,
+    decrypt_v1, default_expiry, encode_secret_id, encrypt_v1, extract_interaction_payload,
+    format_utc_date, hash_secret_id, parse_expiry_date_eod_utc, parse_slash_command,
+    validate_response_url, verify_slack_signature, InteractionPayload, ModalMetadata,
+    ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN,
+    SECRET_ID_RANDOM_LEN,
+};
+use serde_json::{json, Value};
+use worker::{Context, Env, Method, Request, Response, Result};
+
+const MAX_SLASH_BODY_BYTES: usize = 64 * 1024;
+const MAX_INTERACTIVE_BODY_BYTES: usize = 128 * 1024;
+
+enum BodyReadError {
+    TooLarge,
+    ReadFailed,
+}
+
+async fn read_body_capped(
+    req: &mut Request,
+    max_bytes: usize,
+) -> std::result::Result<Vec<u8>, BodyReadError> {
+    if let Ok(Some(cl)) = req.headers().get("content-length") {
+        if let Ok(parsed) = cl.trim().parse::<usize>() {
+            if parsed > max_bytes {
+                return Err(BodyReadError::TooLarge);
+            }
+        }
+    }
+
+    let mut stream = req.stream().map_err(|_| BodyReadError::ReadFailed)?;
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|_| BodyReadError::ReadFailed)?;
+        if buf.len().saturating_add(bytes.len()) > max_bytes {
+            return Err(BodyReadError::TooLarge);
+        }
+        buf.extend_from_slice(&bytes);
+    }
+    Ok(buf)
+}
+
+fn json_status(status: u16, value: &Value) -> Result<Response> {
+    Ok(Response::from_json(value)?.with_status(status))
+}
+
+fn html_page(body: String) -> Result<Response> {
+    let mut resp = Response::from_html(body)?;
+    let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
+    let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
+    let _ = resp.headers_mut().set(
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+    );
+    Ok(resp)
+}
+
+fn request_origin(req: &Request) -> String {
+    match req.url() {
+        Ok(url) => {
+            let origin = url.origin().ascii_serialization();
+            if origin == "null" {
+                String::new()
+            } else {
+                origin
+            }
+        }
+        Err(_) => String::new(),
+    }
+}
+
+fn verify_request_signature(req: &Request, raw_body: &[u8], secrets: &AppSecrets) -> bool {
+    let ts = req
+        .headers()
+        .get("x-slack-request-timestamp")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let sig = req
+        .headers()
+        .get("x-slack-signature")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    verify_slack_signature(
+        &secrets.signing_secret,
+        &ts,
+        &sig,
+        raw_body,
+        now_unix_secs(),
+    )
+    .is_ok()
+}
+
+fn is_team_allowed(env: &Env, team_id: &str) -> bool {
+    match allowed_team_id(env) {
+        Some(expected) => team_id == expected,
+        None => true,
+    }
+}
+
+fn store_secret_params(
+    plaintext: &str,
+    pepper: &str,
+) -> std::result::Result<(String, String, String), &'static str> {
+    let id_rand = random_bytes::<SECRET_ID_RANDOM_LEN>().map_err(|_| "rng_failed")?;
+    let nonce = random_bytes::<NONCE_LEN>().map_err(|_| "rng_failed")?;
+    let secret_id = encode_secret_id(id_rand);
+    let id_hash = hash_secret_id(&secret_id);
+    let ciphertext =
+        encrypt_v1(plaintext, &secret_id, pepper, nonce).map_err(|_| "encrypt_failed")?;
+    Ok((secret_id, id_hash, ciphertext))
+}
+
+pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let method = req.method();
+    let path = req.path();
+
+    match (method, path.as_str()) {
+        (Method::Get, "/") => handle_home(&req, &env).await,
+        (Method::Get, "/setup") => handle_setup(&req, &env).await,
+        (Method::Get, "/health") => handle_health(&env).await,
+        (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
+        (Method::Post, "/interactive") => handle_interactive(&mut req, &env, &ctx).await,
+        _ => Response::error("Not Found", 404),
+    }
+}
+
+async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
+    let origin = request_origin(req);
+    let command = slack_command(env);
+    let status = config_status(env);
+    let d1_ok = match env.d1("DB") {
+        Ok(db) => ping_db(&db).await.is_ok(),
+        Err(_) => false,
+    };
+    html_page(render_home_page(
+        &origin,
+        &command,
+        &status,
+        d1_ok,
+        APP_VERSION,
+    ))
+}
+
+async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
+    let origin = request_origin(req);
+    let command = slack_command(env);
+    let status = config_status(env);
+    let d1_ok = match env.d1("DB") {
+        Ok(db) => ping_db(&db).await.is_ok(),
+        Err(_) => false,
+    };
+    html_page(render_setup_page(
+        &origin,
+        &command,
+        &status,
+        d1_ok,
+        APP_VERSION,
+    ))
+}
+
+async fn handle_health(env: &Env) -> Result<Response> {
+    let status = config_status(env);
+    let d1_ok = match env.d1("DB") {
+        Ok(db) => ping_db(&db).await.is_ok(),
+        Err(_) => false,
+    };
+
+    let http_code = if d1_ok { 200 } else { 503 };
+    json_status(
+        http_code,
+        &json!({
+            "status": if d1_ok { "ok" } else { "degraded" },
+            "version": APP_VERSION,
+            "d1": if d1_ok { "ok" } else { "error" },
+            "configured": status.configured,
+            "missing_secrets": status.missing_secrets,
+        }),
+    )
+}
+
+async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+    let secrets = match load_secrets(env) {
+        Ok(s) => s,
+        Err(missing) => {
+            log_warn("slash_unconfigured", json!({ "missing": missing }));
+            return json_status(
+                503,
+                &json!({
+                    "error": "worker_unconfigured",
+                    "missing_secrets": missing,
+                }),
+            );
+        }
+    };
+
+    let raw_body = match read_body_capped(req, MAX_SLASH_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(BodyReadError::TooLarge) => return Response::error("Payload Too Large", 413),
+        Err(BodyReadError::ReadFailed) => return Response::error("Bad Request", 400),
+    };
+
+    if !verify_request_signature(req, &raw_body, &secrets) {
+        log_warn("slash_invalid_signature", json!({}));
+        return Response::error("Unauthorized", 401);
+    }
+
+    let body_str = match std::str::from_utf8(&raw_body) {
+        Ok(s) => s,
+        Err(_) => return Response::error("Bad Request", 400),
+    };
+
+    let cmd = match parse_slash_command(body_str) {
+        Ok(c) => c,
+        Err(_) => return Response::error("Bad Request", 400),
+    };
+
+    if !is_team_allowed(env, &cmd.team_id) {
+        log_warn("slash_team_denied", json!({ "team_id": cmd.team_id }));
+        return Response::error("Forbidden", 403);
+    }
+
+    let expected_command = slack_command(env);
+    if cmd.command != expected_command {
+        return Response::empty();
+    }
+
+    if validate_response_url(&cmd.response_url).is_err() {
+        return Response::error("Bad Request", 400);
+    }
+
+    let now = now_unix_secs();
+
+    if cmd.text.trim().is_empty() {
+        let initial_date = format_utc_date(default_expiry(now));
+        let modal = build_create_secret_modal(&cmd.response_url, &initial_date);
+        if let Err(err) = open_modal(&secrets.bot_token, &cmd.trigger_id, &modal).await {
+            log_error("open_modal_failed", json!({ "error": err.to_string() }));
+            return Response::from_json(&build_error_ephemeral(
+                ":x: Could not open secret modal",
+                "Slack returned an error opening the modal. Please try again.",
+            ));
+        }
+        return Response::empty();
+    }
+
+    if cmd.text.chars().count() > MAX_SECRET_CHARS {
+        return Response::from_json(&build_error_ephemeral(
+            ":warning: Secret too long",
+            &format!("Secret messages are limited to {MAX_SECRET_CHARS} characters."),
+        ));
+    }
+
+    let expires_at = default_expiry(now);
+    let (secret_id, id_hash, ciphertext) =
+        match store_secret_params(&cmd.text, &secrets.encryption_key) {
+            Ok(v) => v,
+            Err(reason) => {
+                log_error("slash_encrypt_failed", json!({ "reason": reason }));
+                return Response::from_json(&build_error_ephemeral(
+                    ":x: Sorry, an error occurred",
+                    "Could not encrypt your secret.",
+                ));
+            }
+        };
+
+    let db = match env.d1("DB") {
+        Ok(d) => d,
+        Err(err) => {
+            log_error(
+                "slash_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            return Response::from_json(&build_error_ephemeral(
+                ":x: Sorry, an error occurred",
+                "Database unavailable.",
+            ));
+        }
+    };
+
+    if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now).await {
+        log_error(
+            "slash_db_insert_failed",
+            json!({ "error": err.to_string() }),
+        );
+        return Response::from_json(&build_error_ephemeral(
+            ":x: Sorry, an error occurred",
+            "Could not store your secret.",
+        ));
+    }
+
+    let envelope = build_secret_envelope(&cmd.user_id, &cmd.user_name, &secret_id, expires_at);
+    let response_url = cmd.response_url;
+    ctx.wait_until(async move {
+        if let Err(err) = post_response_url(&response_url, &envelope).await {
+            log_error(
+                "slash_post_envelope_failed",
+                json!({ "error": err.to_string() }),
+            );
+        }
+    });
+
+    Response::empty()
+}
+
+async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+    let secrets = match load_secrets(env) {
+        Ok(s) => s,
+        Err(missing) => {
+            log_warn("interactive_unconfigured", json!({ "missing": missing }));
+            return json_status(
+                503,
+                &json!({
+                    "error": "worker_unconfigured",
+                    "missing_secrets": missing,
+                }),
+            );
+        }
+    };
+
+    let raw_body = match read_body_capped(req, MAX_INTERACTIVE_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(BodyReadError::TooLarge) => return Response::error("Payload Too Large", 413),
+        Err(BodyReadError::ReadFailed) => return Response::error("Bad Request", 400),
+    };
+
+    if !verify_request_signature(req, &raw_body, &secrets) {
+        log_warn("interactive_invalid_signature", json!({}));
+        return Response::error("Unauthorized", 401);
+    }
+
+    let body_str = match std::str::from_utf8(&raw_body) {
+        Ok(s) => s,
+        Err(_) => return Response::error("Bad Request", 400),
+    };
+
+    let payload = match extract_interaction_payload(body_str) {
+        Ok(p) => p,
+        Err(_) => return Response::error("Bad Request", 400),
+    };
+
+    match payload {
+        InteractionPayload::ViewSubmission { team, user, view } => {
+            if !is_team_allowed(env, &team.id) {
+                log_warn("view_submission_team_denied", json!({ "team_id": team.id }));
+                return Response::error("Forbidden", 403);
+            }
+            if view.callback_id != MODAL_CALLBACK_ID {
+                return Response::empty();
+            }
+
+            let now = now_unix_secs();
+            let secret_text = view
+                .get_text_value(SECRET_TEXT_BLOCK_ID, SECRET_TEXT_ACTION_ID)
+                .unwrap_or_default();
+            if secret_text.trim().is_empty() {
+                return Response::from_json(&build_modal_validation_errors(&[(
+                    SECRET_TEXT_BLOCK_ID,
+                    "Please enter a secret message.",
+                )]));
+            }
+            if secret_text.chars().count() > MAX_SECRET_CHARS {
+                let msg = format!("Secret messages are limited to {MAX_SECRET_CHARS} characters.");
+                return Response::from_json(&build_modal_validation_errors(&[(
+                    SECRET_TEXT_BLOCK_ID,
+                    &msg,
+                )]));
+            }
+
+            let expires_at =
+                match view.get_selected_date(EXPIRY_DATE_BLOCK_ID, EXPIRY_DATE_ACTION_ID) {
+                    Some(date_str) if !date_str.trim().is_empty() => {
+                        match parse_expiry_date_eod_utc(&date_str, now) {
+                            Ok(ts) => ts,
+                            Err(err) => {
+                                let msg = err.to_string();
+                                return Response::from_json(&build_modal_validation_errors(&[(
+                                    EXPIRY_DATE_BLOCK_ID,
+                                    &msg,
+                                )]));
+                            }
+                        }
+                    }
+                    _ => default_expiry(now),
+                };
+
+            let meta: ModalMetadata = match serde_json::from_str(&view.private_metadata) {
+                Ok(m) => m,
+                Err(_) => return Response::error("Bad Request", 400),
+            };
+            if validate_response_url(&meta.response_url).is_err() {
+                return Response::error("Bad Request", 400);
+            }
+
+            let (secret_id, id_hash, ciphertext) =
+                match store_secret_params(&secret_text, &secrets.encryption_key) {
+                    Ok(v) => v,
+                    Err(reason) => {
+                        log_error("modal_encrypt_failed", json!({ "reason": reason }));
+                        return Response::from_json(&build_modal_validation_errors(&[(
+                            SECRET_TEXT_BLOCK_ID,
+                            "Could not encrypt your secret. Please try again.",
+                        )]));
+                    }
+                };
+
+            let db = match env.d1("DB") {
+                Ok(d) => d,
+                Err(err) => {
+                    log_error(
+                        "modal_db_binding_missing",
+                        json!({ "error": err.to_string() }),
+                    );
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        SECRET_TEXT_BLOCK_ID,
+                        "Database unavailable. Please try again.",
+                    )]));
+                }
+            };
+
+            if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now).await {
+                log_error(
+                    "modal_db_insert_failed",
+                    json!({ "error": err.to_string() }),
+                );
+                return Response::from_json(&build_modal_validation_errors(&[(
+                    SECRET_TEXT_BLOCK_ID,
+                    "Could not store your secret. Please try again.",
+                )]));
+            }
+
+            let envelope =
+                build_secret_envelope(&user.id, user.display_name(), &secret_id, expires_at);
+            let response_url = meta.response_url;
+            ctx.wait_until(async move {
+                if let Err(err) = post_response_url(&response_url, &envelope).await {
+                    log_error(
+                        "modal_post_envelope_failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                }
+            });
+
+            Response::empty()
+        }
+        InteractionPayload::BlockActions {
+            team,
+            response_url,
+            actions,
+            ..
+        } => {
+            if !is_team_allowed(env, &team.id) {
+                log_warn("block_actions_team_denied", json!({ "team_id": team.id }));
+                return Response::error("Forbidden", 403);
+            }
+
+            let Some(response_url) = response_url else {
+                return Response::empty();
+            };
+            if validate_response_url(&response_url).is_err() {
+                return Response::error("Bad Request", 400);
+            }
+
+            let Some(action) = actions.into_iter().next() else {
+                return Response::empty();
+            };
+
+            match action.action_id.as_str() {
+                ACTION_READ_SECRET => {
+                    let followup = match action.value.filter(|s| !s.is_empty()) {
+                        None => build_error_ephemeral(
+                            ":question: Secret not found",
+                            "This secret has already been retrieved or has expired.",
+                        ),
+                        Some(secret_id) => {
+                            let id_hash = hash_secret_id(&secret_id);
+                            let now = now_unix_secs();
+                            match env.d1("DB") {
+                                Err(err) => {
+                                    log_error(
+                                        "read_db_binding_missing",
+                                        json!({ "error": err.to_string() }),
+                                    );
+                                    build_error_ephemeral(
+                                        ":x: Sorry, an error occurred",
+                                        "Could not access storage.",
+                                    )
+                                }
+                                Ok(db) => match take_secret_atomic(&db, &id_hash).await {
+                                    Err(err) => {
+                                        log_error(
+                                            "read_db_delete_failed",
+                                            json!({ "error": err.to_string() }),
+                                        );
+                                        build_error_ephemeral(
+                                            ":x: Sorry, an error occurred",
+                                            "An error occurred attempting to retrieve the secret.",
+                                        )
+                                    }
+                                    Ok(None) => build_error_ephemeral(
+                                        ":question: Secret not found",
+                                        "This secret has already been retrieved or has expired.",
+                                    ),
+                                    Ok(Some(row)) if row.expires_at <= now => {
+                                        build_error_ephemeral(
+                                            ":hourglass: Secret expired",
+                                            "This secret has expired and was deleted.",
+                                        )
+                                    }
+                                    Ok(Some(row)) => {
+                                        match decrypt_v1(
+                                            &row.ciphertext,
+                                            &secret_id,
+                                            &secrets.encryption_key,
+                                        ) {
+                                            Ok(plaintext) => {
+                                                build_revealed_secret_ephemeral(&plaintext)
+                                            }
+                                            Err(err) => {
+                                                log_error(
+                                                    "read_decrypt_failed",
+                                                    json!({ "error": err.to_string() }),
+                                                );
+                                                build_error_ephemeral(
+                                                    ":x: Sorry, an error occurred",
+                                                    "Could not decrypt this secret.",
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    };
+
+                    ctx.wait_until(async move {
+                        if let Err(err) =
+                            post_response_url(&response_url, &build_delete_original()).await
+                        {
+                            log_error(
+                                "read_delete_original_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                        if let Err(err) = post_response_url(&response_url, &followup).await {
+                            log_error(
+                                "read_post_reveal_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    });
+
+                    Response::empty()
+                }
+                ACTION_DELETE_EPHEMERAL => {
+                    ctx.wait_until(async move {
+                        if let Err(err) =
+                            post_response_url(&response_url, &build_delete_original()).await
+                        {
+                            log_error(
+                                "delete_ephemeral_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    });
+                    Response::empty()
+                }
+                _ => Response::empty(),
+            }
+        }
+    }
+}
