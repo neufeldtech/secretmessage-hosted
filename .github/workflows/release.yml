@@ -14,6 +14,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify tag matches Cargo.toml and package.json versions
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CARGO_VER="$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$3); print $3; exit}' Cargo.toml)"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          echo "Tag version: ${TAG_VER} | Cargo.toml: ${CARGO_VER} | package.json: ${PKG_VER}"
+          if [ "${TAG_VER}" != "${CARGO_VER}" ] || [ "${TAG_VER}" != "${PKG_VER}" ]; then
+            echo "::error::Version mismatch! Ensure Cargo.toml (${CARGO_VER}) and package.json (${PKG_VER}) both match tag ${GITHUB_REF_NAME} (${TAG_VER})."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

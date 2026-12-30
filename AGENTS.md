@@ -131,6 +131,18 @@ At any time, edit Rust code under `crates/`, run `./scripts/build.sh && ./node_m
 
 ---
 
+## Maintainer Release Process
+
+See [skills/release-secretmessage/SKILL.md](./skills/release-secretmessage/SKILL.md) for the full release skill. Quick summary:
+
+1. Ensure clean `main`, synced with `origin/main`, and `ci.yml` is green.
+2. Bump `[workspace.package].version` in `Cargo.toml` and `"version"` in `package.json` to match `X.Y.Z`, then refresh `package-lock.json` (`npm install --package-lock-only`) and `Cargo.lock` (`cargo test`). `.github/workflows/release.yml` fails immediately if the tag drifts from either version file.
+3. Run local checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test`, `./scripts/build.sh`, and both `wrangler deploy --dry-run` checks.
+4. Commit version changes (`chore(release): vX.Y.Z`), create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`), and push both `main` and `vX.Y.Z`.
+5. Watch `release.yml` (`gh run list --workflow release.yml --limit 3` / `gh run watch`) and verify `gh release view vX.Y.Z --json tagName,url,assets` includes both `secretmessage-wasm.tar.gz` and `secretmessage-wasm.tar.gz.sha256`.
+
+---
+
 ## Local Verification Commands
 
 ```bash
