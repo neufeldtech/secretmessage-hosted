@@ -1,7 +1,15 @@
 use crate::api::MAX_API_LABEL_CHARS;
+use crate::preferences::{
+    normalize_delivery, normalize_expiry_preset, UserPreferences, EXPIRY_PRESET_14D,
+    EXPIRY_PRESET_1D, EXPIRY_PRESET_30D, EXPIRY_PRESET_4H, EXPIRY_PRESET_7D,
+};
+pub use crate::preferences::{DELIVERY_SLACK, DELIVERY_WEB_NOTIFY, DELIVERY_WEB_SILENT};
 use crate::slack_models::{
-    ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
-    ACTION_EXPIRY_PRESET_7D, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID,
+    ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D,
+    ACTION_EXPIRY_PRESET_4H, ACTION_EXPIRY_PRESET_7D, ACTION_HOME_PREF_DELIVERY,
+    ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET,
+    ACTION_OPEN_PREFERENCES, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID,
+    PREFERENCES_MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -15,9 +23,23 @@ pub const EXPIRY_DATETIME_BLOCK_ID: &str = "expiry_datetime_block";
 pub const EXPIRY_DATETIME_ACTION_ID: &str = "expiry_datetime_input";
 pub const EXPIRY_PRESETS_BLOCK_ID: &str = "expiry_presets_block";
 
-pub const DELIVERY_SLACK: &str = "slack";
-pub const DELIVERY_WEB_NOTIFY: &str = "web_notify";
-pub const DELIVERY_WEB_SILENT: &str = "web_silent";
+pub const PREF_INLINE_MODE_BLOCK_ID: &str = "pref_inline_mode_block";
+pub const PREF_INLINE_MODE_ACTION_ID: &str = "pref_inline_mode_input";
+pub const PREF_EXPIRY_BLOCK_ID: &str = "pref_expiry_block";
+pub const PREF_EXPIRY_ACTION_ID: &str = "pref_expiry_input";
+pub const PREF_DELIVERY_BLOCK_ID: &str = "pref_delivery_block";
+pub const PREF_DELIVERY_ACTION_ID: &str = "pref_delivery_input";
+
+pub const INLINE_MODE_MODAL: &str = "modal";
+pub const INLINE_MODE_INSTANT: &str = "instant";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveWebSecretSummary {
+    pub id_hash: String,
+    pub label: Option<String>,
+    pub expires_at: i64,
+    pub notify_on_open: bool,
+}
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
 pub const MAX_BLOCK_TEXT_CHARS: usize = 2_900;
@@ -32,6 +54,76 @@ const ERROR_COLOR: &str = "#E01E5A";
 /// refreshes `initial_date_time` instead of reusing Slack's cached client value.
 pub fn expiry_datetime_block_id(expiry_rev: u32) -> String {
     format!("{EXPIRY_DATETIME_BLOCK_ID}_{expiry_rev}")
+}
+
+/// Returns a revisioned `block_id` for the modal delivery selector so `views.update`
+/// refreshes `initial_option` when preferences change.
+pub fn delivery_mode_block_id(delivery_rev: u32) -> String {
+    format!("{DELIVERY_MODE_BLOCK_ID}_{delivery_rev}")
+}
+
+fn select_option(label: &str, value: &str) -> Value {
+    json!({
+        "text": {
+            "type": "plain_text",
+            "text": label
+        },
+        "value": value
+    })
+}
+
+fn inline_mode_option(always_open_modal: bool) -> Value {
+    if always_open_modal {
+        select_option("Open composer pre-filled", INLINE_MODE_MODAL)
+    } else {
+        select_option("Send immediately (skip modal)", INLINE_MODE_INSTANT)
+    }
+}
+
+fn inline_mode_options() -> Vec<Value> {
+    vec![inline_mode_option(true), inline_mode_option(false)]
+}
+
+fn expiry_preset_option(preset: &str) -> Value {
+    match normalize_expiry_preset(preset) {
+        EXPIRY_PRESET_4H => select_option("4 hours", EXPIRY_PRESET_4H),
+        EXPIRY_PRESET_1D => select_option("1 day", EXPIRY_PRESET_1D),
+        EXPIRY_PRESET_14D => select_option("14 days", EXPIRY_PRESET_14D),
+        EXPIRY_PRESET_30D => select_option("30 days", EXPIRY_PRESET_30D),
+        _ => select_option("7 days", EXPIRY_PRESET_7D),
+    }
+}
+
+fn expiry_preset_options() -> Vec<Value> {
+    vec![
+        expiry_preset_option(EXPIRY_PRESET_4H),
+        expiry_preset_option(EXPIRY_PRESET_1D),
+        expiry_preset_option(EXPIRY_PRESET_7D),
+        expiry_preset_option(EXPIRY_PRESET_14D),
+        expiry_preset_option(EXPIRY_PRESET_30D),
+    ]
+}
+
+fn delivery_mode_option(delivery: &str) -> Value {
+    match normalize_delivery(delivery) {
+        DELIVERY_WEB_NOTIFY => select_option(
+            "External one-time link (DM me when opened)",
+            DELIVERY_WEB_NOTIFY,
+        ),
+        DELIVERY_WEB_SILENT => select_option(
+            "External one-time link (no notification)",
+            DELIVERY_WEB_SILENT,
+        ),
+        _ => select_option("Post in this Slack channel", DELIVERY_SLACK),
+    }
+}
+
+fn delivery_mode_options() -> Vec<Value> {
+    vec![
+        delivery_mode_option(DELIVERY_SLACK),
+        delivery_mode_option(DELIVERY_WEB_NOTIFY),
+        delivery_mode_option(DELIVERY_WEB_SILENT),
+    ]
 }
 
 fn preset_button(label: &str, action_id: &str, value: &str, is_active: bool) -> Value {
@@ -56,11 +148,14 @@ pub fn build_create_secret_modal(
     initial_expiry_unix: i64,
     initial_text: Option<&str>,
     active_preset: Option<&str>,
+    default_delivery: &str,
     expiry_rev: u32,
+    delivery_rev: u32,
 ) -> Value {
     let private_metadata = serde_json::to_string(&ModalMetadata {
         response_url: response_url.to_string(),
         expiry_rev,
+        delivery_rev,
     })
     .unwrap_or_default();
 
@@ -132,7 +227,7 @@ pub fn build_create_secret_modal(
             },
             {
                 "type": "input",
-                "block_id": DELIVERY_MODE_BLOCK_ID,
+                "block_id": delivery_mode_block_id(delivery_rev),
                 "optional": false,
                 "label": {
                     "type": "plain_text",
@@ -141,36 +236,8 @@ pub fn build_create_secret_modal(
                 "element": {
                     "type": "static_select",
                     "action_id": DELIVERY_MODE_ACTION_ID,
-                    "initial_option": {
-                        "text": {
-                            "type": "plain_text",
-                            "text": "Post in this Slack channel"
-                        },
-                        "value": DELIVERY_SLACK
-                    },
-                    "options": [
-                        {
-                            "text": {
-                                "type": "plain_text",
-                                "text": "Post in this Slack channel"
-                            },
-                            "value": DELIVERY_SLACK
-                        },
-                        {
-                            "text": {
-                                "type": "plain_text",
-                                "text": "External one-time link (DM me when opened)"
-                            },
-                            "value": DELIVERY_WEB_NOTIFY
-                        },
-                        {
-                            "text": {
-                                "type": "plain_text",
-                                "text": "External one-time link (no notification)"
-                            },
-                            "value": DELIVERY_WEB_SILENT
-                        }
-                    ]
+                    "initial_option": delivery_mode_option(default_delivery),
+                    "options": delivery_mode_options()
                 }
             },
             {
@@ -197,10 +264,241 @@ pub fn build_create_secret_modal(
                 "elements": [
                     preset_button("4h", ACTION_EXPIRY_PRESET_4H, "4h", active_preset == Some("4h")),
                     preset_button("1d", ACTION_EXPIRY_PRESET_1D, "1d", active_preset == Some("1d")),
-                    preset_button("7d", ACTION_EXPIRY_PRESET_7D, "7d", active_preset == Some("7d"))
+                    preset_button("7d", ACTION_EXPIRY_PRESET_7D, "7d", active_preset == Some("7d")),
+                    {
+                        "type": "button",
+                        "action_id": ACTION_OPEN_PREFERENCES,
+                        "text": {
+                            "type": "plain_text",
+                            "text": "⚙️ Defaults",
+                            "emoji": true
+                        },
+                        "value": "prefs"
+                    }
                 ]
             }
         ]
+    })
+}
+
+/// Builds the stacked preferences modal pushed via `views.push` from the `⚙️ Defaults` button.
+pub fn build_preferences_modal(prefs: &UserPreferences, meta: &PreferencesModalMetadata) -> Value {
+    let private_metadata = serde_json::to_string(meta).unwrap_or_default();
+
+    json!({
+        "type": "modal",
+        "callback_id": PREFERENCES_MODAL_CALLBACK_ID,
+        "title": {
+            "type": "plain_text",
+            "text": "Secret Message Defaults"
+        },
+        "submit": {
+            "type": "plain_text",
+            "text": "Save"
+        },
+        "close": {
+            "type": "plain_text",
+            "text": "Cancel"
+        },
+        "private_metadata": private_metadata,
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": PREF_INLINE_MODE_BLOCK_ID,
+                "optional": false,
+                "label": {
+                    "type": "plain_text",
+                    "text": "When typing text after the slash command"
+                },
+                "element": {
+                    "type": "static_select",
+                    "action_id": PREF_INLINE_MODE_ACTION_ID,
+                    "initial_option": inline_mode_option(prefs.always_open_modal),
+                    "options": inline_mode_options()
+                }
+            },
+            {
+                "type": "input",
+                "block_id": PREF_EXPIRY_BLOCK_ID,
+                "optional": false,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Default expiry"
+                },
+                "element": {
+                    "type": "static_select",
+                    "action_id": PREF_EXPIRY_ACTION_ID,
+                    "initial_option": expiry_preset_option(&prefs.default_expiry_preset),
+                    "options": expiry_preset_options()
+                }
+            },
+            {
+                "type": "input",
+                "block_id": PREF_DELIVERY_BLOCK_ID,
+                "optional": false,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Default delivery"
+                },
+                "element": {
+                    "type": "static_select",
+                    "action_id": PREF_DELIVERY_ACTION_ID,
+                    "initial_option": delivery_mode_option(&prefs.default_delivery),
+                    "options": delivery_mode_options()
+                }
+            }
+        ]
+    })
+}
+
+/// Builds the Slack App Home tab view showing live user defaults and active external links.
+pub fn build_app_home_view(
+    prefs: &UserPreferences,
+    active_links: &[ActiveWebSecretSummary],
+    command: &str,
+    status_banner: Option<&str>,
+    version: &str,
+) -> Value {
+    let escaped_cmd = escape_slack_mrkdwn(command);
+    let mut blocks = vec![json!({
+        "type": "header",
+        "text": {
+            "type": "plain_text",
+            "text": "Secret Message Defaults",
+            "emoji": true
+        }
+    })];
+
+    if let Some(banner) = status_banner.filter(|s| !s.is_empty()) {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": banner
+                }
+            ]
+        }));
+    }
+
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": format!("Personal defaults for `{escaped_cmd}`. Changes save automatically and only affect your account.")
+        }
+    }));
+    blocks.push(json!({ "type": "divider" }));
+
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": format!("*Inline `{escaped_cmd} <text>` behavior*\nChoose whether passing text opens the composer pre-filled or sends immediately.")
+        },
+        "accessory": {
+            "type": "static_select",
+            "action_id": ACTION_HOME_PREF_INLINE_MODE,
+            "initial_option": inline_mode_option(prefs.always_open_modal),
+            "options": inline_mode_options()
+        }
+    }));
+
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*Default expiry*\nPre-selected expiration window for new secrets."
+        },
+        "accessory": {
+            "type": "static_select",
+            "action_id": ACTION_HOME_PREF_EXPIRY,
+            "initial_option": expiry_preset_option(&prefs.default_expiry_preset),
+            "options": expiry_preset_options()
+        }
+    }));
+
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*Default delivery*\nPost in Slack or generate a bot-safe external one-time link."
+        },
+        "accessory": {
+            "type": "static_select",
+            "action_id": ACTION_HOME_PREF_DELIVERY,
+            "initial_option": delivery_mode_option(&prefs.default_delivery),
+            "options": delivery_mode_options()
+        }
+    }));
+
+    blocks.push(json!({ "type": "divider" }));
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*Active external one-time links*"
+        }
+    }));
+
+    if active_links.is_empty() {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": "You have no active unopened external links."
+                }
+            ]
+        }));
+    } else {
+        for link in active_links.iter().take(15) {
+            let label = match link.label.as_deref() {
+                Some(l) if !l.trim().is_empty() => format!("*{}*", escape_slack_mrkdwn(l.trim())),
+                _ => "_Untitled external link_".to_string(),
+            };
+            let notify_suffix = if link.notify_on_open {
+                " · DM on open"
+            } else {
+                ""
+            };
+            blocks.push(json!({
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": format!(
+                        "{label}\nExpires <!date^{}^{{date_pretty}} at {{time}}|timestamp {}>{notify_suffix}",
+                        link.expires_at, link.expires_at
+                    )
+                },
+                "accessory": {
+                    "type": "button",
+                    "style": "danger",
+                    "action_id": ACTION_HOME_REVOKE_WEB_SECRET,
+                    "text": {
+                        "type": "plain_text",
+                        "text": "Revoke",
+                        "emoji": true
+                    },
+                    "value": link.id_hash
+                }
+            }));
+        }
+    }
+
+    blocks.push(json!({
+        "type": "context",
+        "elements": [
+            {
+                "type": "mrkdwn",
+                "text": format!("Secret Message v{version} · You can also click *⚙️ Defaults* inside the `{escaped_cmd}` modal.")
+            }
+        ]
+    }));
+
+    json!({
+        "type": "home",
+        "blocks": blocks
     })
 }
 
@@ -685,6 +983,8 @@ mod tests {
             1_799_282_640,
             Some("prefilled"),
             Some("7d"),
+            DELIVERY_SLACK,
+            0,
             0,
         );
         assert_eq!(modal["callback_id"], MODAL_CALLBACK_ID);
@@ -695,8 +995,12 @@ mod tests {
         assert!(max_len <= 3_000);
         assert_eq!(modal["blocks"][0]["element"]["initial_value"], "prefilled");
         assert_eq!(modal["blocks"][1]["block_id"], SECRET_LABEL_BLOCK_ID);
-        assert_eq!(modal["blocks"][2]["block_id"], DELIVERY_MODE_BLOCK_ID);
+        assert_eq!(modal["blocks"][2]["block_id"], "delivery_mode_block_0");
         assert_eq!(modal["blocks"][2]["element"]["type"], "static_select");
+        assert_eq!(
+            modal["blocks"][2]["element"]["initial_option"]["value"],
+            DELIVERY_SLACK
+        );
         assert_eq!(modal["blocks"][3]["block_id"], "expiry_datetime_block_0");
         assert_eq!(modal["blocks"][3]["element"]["type"], "datetimepicker");
         assert_eq!(
@@ -707,28 +1011,85 @@ mod tests {
         assert!(!label.contains("UTC"));
         assert_eq!(modal["blocks"][4]["block_id"], EXPIRY_PRESETS_BLOCK_ID);
         let presets = modal["blocks"][4]["elements"].as_array().unwrap();
-        assert_eq!(presets.len(), 3);
+        assert_eq!(presets.len(), 4);
         assert!(presets[0].get("style").is_none());
         assert!(presets[1].get("style").is_none());
         assert_eq!(presets[2]["style"], "primary");
+        assert_eq!(presets[3]["action_id"], ACTION_OPEN_PREFERENCES);
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
         assert_eq!(meta.expiry_rev, 0);
+        assert_eq!(meta.delivery_rev, 0);
 
         let updated = build_create_secret_modal(
             "https://hooks.slack.com/commands/1",
             1_799_000_000,
             None,
             Some("4h"),
+            DELIVERY_WEB_NOTIFY,
             2,
+            3,
         );
         assert!(updated["blocks"][0]["element"]
             .get("initial_value")
             .is_none());
+        assert_eq!(updated["blocks"][2]["block_id"], "delivery_mode_block_3");
+        assert_eq!(
+            updated["blocks"][2]["element"]["initial_option"]["value"],
+            DELIVERY_WEB_NOTIFY
+        );
         assert_eq!(updated["blocks"][3]["block_id"], "expiry_datetime_block_2");
         assert_eq!(updated["blocks"][4]["elements"][0]["style"], "primary");
         assert!(updated["blocks"][4]["elements"][2].get("style").is_none());
+    }
+
+    #[test]
+    fn preferences_modal_and_app_home_view_render_safely() {
+        let prefs = UserPreferences {
+            always_open_modal: false,
+            default_expiry_preset: "14d".to_string(),
+            default_delivery: DELIVERY_WEB_SILENT.to_string(),
+        };
+        let meta = PreferencesModalMetadata {
+            parent_view_id: "V123".to_string(),
+            parent_response_url: "https://hooks.slack.com/commands/1".to_string(),
+            parent_expiry_rev: 1,
+            parent_delivery_rev: 2,
+        };
+        let modal = build_preferences_modal(&prefs, &meta);
+        assert_eq!(modal["callback_id"], PREFERENCES_MODAL_CALLBACK_ID);
+        assert!(modal["title"]["text"].as_str().unwrap().chars().count() <= 24);
+        assert_eq!(
+            modal["blocks"][0]["element"]["initial_option"]["value"],
+            INLINE_MODE_INSTANT
+        );
+        assert_eq!(
+            modal["blocks"][1]["element"]["initial_option"]["value"],
+            "14d"
+        );
+        assert_eq!(
+            modal["blocks"][2]["element"]["initial_option"]["value"],
+            DELIVERY_WEB_SILENT
+        );
+
+        let links = vec![ActiveWebSecretSummary {
+            id_hash: "a".repeat(64),
+            label: Some("Prod <!here> *key*".to_string()),
+            expires_at: 1_800_000_000,
+            notify_on_open: true,
+        }];
+        let home = build_app_home_view(&prefs, &links, "/secret", Some("Saved!"), "0.2.0");
+        assert_eq!(home["type"], "home");
+        let blocks = home["blocks"].as_array().unwrap();
+        let serialized = serde_json::to_string(&blocks).unwrap();
+        assert!(!serialized.contains("<!here>"));
+        assert!(serialized.contains("&lt;!here&gt;"));
+        assert!(serialized.contains("∗key∗"));
+        assert!(serialized.contains(ACTION_HOME_REVOKE_WEB_SECRET));
+        assert!(serialized.contains(ACTION_HOME_PREF_INLINE_MODE));
+        assert!(serialized.contains(ACTION_HOME_PREF_EXPIRY));
+        assert!(serialized.contains(ACTION_HOME_PREF_DELIVERY));
     }
 
     #[test]

@@ -21,6 +21,10 @@ pub fn render_slack_manifest_yaml(base_url: &str, command: &str) -> String {
   description: Send one-time self-destructing secret messages in Slack
   background_color: "#5E3EA8"
 features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
   bot_user:
     display_name: Secret Message
     always_online: false
@@ -38,6 +42,10 @@ oauth_config:
       - im:write
       - users:read.email
 settings:
+  event_subscriptions:
+    request_url: {origin}/events
+    bot_events:
+      - app_home_opened
   interactivity:
     is_enabled: true
     request_url: {origin}/interactive
@@ -87,6 +95,10 @@ mod tests {
         let yaml = render_slack_manifest_yaml("https://secret.example.workers.dev/", "/secret");
         assert!(yaml.contains("url: https://secret.example.workers.dev/slash"));
         assert!(yaml.contains("background_color: \"#5E3EA8\""));
+        assert!(yaml.contains("home_tab_enabled: true"));
+        assert!(yaml.contains("messages_tab_read_only_enabled: true"));
+        assert!(yaml.contains("request_url: https://secret.example.workers.dev/events"));
+        assert!(yaml.contains("- app_home_opened"));
         assert!(yaml.contains("request_url: https://secret.example.workers.dev/interactive"));
         assert!(yaml.contains("- commands"));
         assert!(yaml.contains("- chat:write"));

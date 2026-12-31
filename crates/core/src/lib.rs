@@ -2,6 +2,7 @@ pub mod api;
 pub mod crypto;
 pub mod expiry;
 pub mod manifest;
+pub mod preferences;
 pub mod slack_models;
 pub mod slack_ui;
 pub mod slack_verify;
@@ -17,21 +18,30 @@ pub use crypto::{
 };
 pub use expiry::{
     default_expiry, default_modal_expiry, modal_expiry_after, validate_expiry_timestamp,
-    ExpiryError, DEFAULT_EXPIRY_DAYS, MAX_EXPIRY_DAYS, PRESET_1D_SECS, PRESET_4H_SECS,
-    PRESET_7D_SECS,
+    ExpiryError, DEFAULT_EXPIRY_DAYS, MAX_EXPIRY_DAYS, PRESET_14D_SECS, PRESET_1D_SECS,
+    PRESET_30D_SECS, PRESET_4H_SECS, PRESET_7D_SECS,
 };
 pub use manifest::{build_manifest_deep_link, normalize_command, render_slack_manifest_yaml};
+pub use preferences::{
+    expiry_preset_secs, normalize_delivery, normalize_expiry_preset, UserPreferences,
+    DELIVERY_SLACK, DELIVERY_WEB_NOTIFY, DELIVERY_WEB_SILENT, EXPIRY_PRESET_14D, EXPIRY_PRESET_1D,
+    EXPIRY_PRESET_30D, EXPIRY_PRESET_4H, EXPIRY_PRESET_7D,
+};
 pub use slack_models::{
-    extract_interaction_payload, parse_slash_command, validate_response_url, BlockAction,
-    InteractionPayload, ModalMetadata, SlackError, SlackTeam, SlackUser, SlashCommand, ViewPayload,
+    extract_interaction_payload, parse_slack_event, parse_slash_command, validate_response_url,
+    BlockAction, InteractionPayload, ModalMetadata, PreferencesModalMetadata, SelectedOption,
+    SlackError, SlackEvent, SlackEventEnvelope, SlackTeam, SlackUser, SlashCommand, ViewPayload,
     ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
-    ACTION_EXPIRY_PRESET_7D, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID,
+    ACTION_EXPIRY_PRESET_7D, ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY,
+    ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
 pub use slack_ui::{
-    build_api_secret_chat_message, build_create_secret_modal, build_delete_original,
-    build_error_ephemeral, build_modal_validation_errors, build_revealed_secret_ephemeral,
-    build_revoked_ephemeral, build_secret_envelope, build_web_link_ephemeral,
-    build_web_opened_notification, chunk_secret_text, expiry_datetime_block_id,
-    MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
+    build_api_secret_chat_message, build_app_home_view, build_create_secret_modal,
+    build_delete_original, build_error_ephemeral, build_modal_validation_errors,
+    build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
+    build_secret_envelope, build_web_link_ephemeral, build_web_opened_notification,
+    chunk_secret_text, delivery_mode_block_id, expiry_datetime_block_id, ActiveWebSecretSummary,
+    INLINE_MODE_INSTANT, INLINE_MODE_MODAL, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
 };
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};

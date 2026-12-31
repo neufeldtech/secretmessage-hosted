@@ -5,7 +5,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), two tables (`secrets` and `api_tokens` — `migrations/0001_init.sql`, `migrations/0002_api_tokens.sql`, `migrations/0003_web_links.sql`). Zero Slack tokens, workspace credentials, or raw API tokens are ever stored in D1 (only domain-separated SHA-256 hashes of API tokens).
+- **Storage:** Cloudflare D1 (`DB` binding), three tables (`secrets`, `api_tokens`, and `user_preferences` — `migrations/0001_init.sql`, `migrations/0002_api_tokens.sql`, `migrations/0003_web_links.sql`, `migrations/0004_user_preferences.sql`). Zero Slack tokens, workspace credentials, or raw API tokens are ever stored in D1 (only domain-separated SHA-256 hashes of API tokens).
 - **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). No OAuth v2 routes.
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
@@ -17,8 +17,9 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
   - `GET /s` — Bot-safe external one-time secret reveal page (nonce CSP, `no-store`, `noindex`; reads `#<secret_id>` fragment client-side only).
   - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it.
   - `POST /api/s/reveal` — Atomically burns and decrypts a web-link secret by `secret_id` (optionally triggers a Slack DM alert if enabled by the sender).
-  - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`).
-  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`).
+  - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`). Honors per-user `always_open_modal`, default expiry, and default delivery preferences.
+  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `⚙️ Defaults` stacked preferences modal and App Home actions).
+  - `POST /events` — Slack Events API endpoint (`url_verification` + `app_home_opened` publishing the per-user App Home tab with defaults and revocable active external links).
   - `POST /api/v1/secrets` — Bearer-authenticated REST endpoint to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`). Sender attribution always comes from the token's registered `name` in D1.
   - `DELETE /api/v1/secrets/:id_hash` — Bearer-authenticated endpoint to revoke an unopened secret owned by the calling API token.
 
@@ -78,7 +79,7 @@ Tell the human to open:
 ```text
 <WORKER_URL>/setup
 ```
-That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, and bot scopes `commands`, `chat:write`, `im:write`, and `users:read.email`.
+That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, `<WORKER_URL>/events` (App Home + `app_home_opened`), and bot scopes `commands`, `chat:write`, `im:write`, and `users:read.email`.
 
 Ask the human to:
 1. Click **Create Slack App from Manifest** → select their Slack workspace → click **Create**.

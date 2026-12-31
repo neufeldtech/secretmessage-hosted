@@ -77,7 +77,7 @@ pub fn render_home_page(
         <h1>Secret Message {badge}</h1>
       </div>
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
-      <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (any text after the command pre-fills the message).</p>
+      <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Defaults</strong> or the App Home tab).</p>
       <p><a class="btn" href="/setup">Open Setup Guide</a> &nbsp; <a href="/health">Health JSON</a></p>
       <p class="muted" style="font-size:0.85rem;">Origin: <code>{esc_base}</code></p>
     </div>
@@ -155,7 +155,7 @@ pub fn render_setup_page(
 
     <div class="card">
       <h2>1. Create Your Slack App</h2>
-      <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> and slash command <code>{esc_cmd}</code> (includes <code>commands</code> plus REST API delivery scopes <code>chat:write</code>, <code>im:write</code>, and <code>users:read.email</code>).</p>
+      <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> (<code>/slash</code>, <code>/interactive</code>, and <code>/events</code> for App Home) and slash command <code>{esc_cmd}</code> (includes <code>commands</code> plus REST API delivery scopes <code>chat:write</code>, <code>im:write</code>, and <code>users:read.email</code>).</p>
       <p><a class="btn" href="{esc_link}" target="_blank" rel="noopener noreferrer">Create Slack App from Manifest</a></p>
       <p class="muted">After creating the app, click <strong>Install to Workspace</strong> → <strong>Allow</strong>.</p>
       <div class="icon-row">

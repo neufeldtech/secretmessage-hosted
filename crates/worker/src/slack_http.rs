@@ -4,7 +4,9 @@ use std::fmt;
 use worker::{Error, Fetch, Headers, Method, Request, RequestInit, Result};
 
 const VIEWS_OPEN_URL: &str = "https://slack.com/api/views.open";
+const VIEWS_PUSH_URL: &str = "https://slack.com/api/views.push";
 const VIEWS_UPDATE_URL: &str = "https://slack.com/api/views.update";
+const VIEWS_PUBLISH_URL: &str = "https://slack.com/api/views.publish";
 const CONVERSATIONS_OPEN_URL: &str = "https://slack.com/api/conversations.open";
 const CHAT_POST_MESSAGE_URL: &str = "https://slack.com/api/chat.postMessage";
 
@@ -177,6 +179,18 @@ pub async fn open_modal(bot_token: &str, trigger_id: &str, view: &Value) -> Resu
         .map_err(|err| Error::RustError(format!("Slack views.open failed: {err}")))
 }
 
+/// Pushes a stacked Block Kit modal onto an existing modal via Slack's `views.push` API.
+pub async fn push_modal(bot_token: &str, trigger_id: &str, view: &Value) -> Result<()> {
+    let payload = json!({
+        "trigger_id": trigger_id,
+        "view": view,
+    });
+    slack_api_post("views.push", VIEWS_PUSH_URL, bot_token, &payload)
+        .await
+        .map(|_| ())
+        .map_err(|err| Error::RustError(format!("Slack views.push failed: {err}")))
+}
+
 /// Updates an open Block Kit modal via Slack's `views.update` API.
 pub async fn update_modal(
     bot_token: &str,
@@ -195,6 +209,18 @@ pub async fn update_modal(
         .await
         .map(|_| ())
         .map_err(|err| Error::RustError(format!("Slack views.update failed: {err}")))
+}
+
+/// Publishes a user's App Home tab view via Slack's `views.publish` API.
+pub async fn publish_home_view(bot_token: &str, user_id: &str, view: &Value) -> Result<()> {
+    let payload = json!({
+        "user_id": user_id,
+        "view": view,
+    });
+    slack_api_post("views.publish", VIEWS_PUBLISH_URL, bot_token, &payload)
+        .await
+        .map(|_| ())
+        .map_err(|err| Error::RustError(format!("Slack views.publish failed: {err}")))
 }
 
 /// Resolves a Slack user ID from an email address via `users.lookupByEmail`.

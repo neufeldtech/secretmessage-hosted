@@ -7,6 +7,8 @@ pub const SECS_PER_DAY: i64 = 86_400;
 pub const PRESET_4H_SECS: i64 = 4 * 3_600;
 pub const PRESET_1D_SECS: i64 = SECS_PER_DAY;
 pub const PRESET_7D_SECS: i64 = 7 * SECS_PER_DAY;
+pub const PRESET_14D_SECS: i64 = 14 * SECS_PER_DAY;
+pub const PRESET_30D_SECS: i64 = MAX_EXPIRY_DAYS * SECS_PER_DAY;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ExpiryError {
@@ -21,10 +23,17 @@ pub fn default_expiry(now_unix_secs: i64) -> i64 {
     now_unix_secs + DEFAULT_EXPIRY_DAYS * SECS_PER_DAY
 }
 
-/// Returns a modal expiration timestamp `duration_secs` ahead, rounded up to a whole minute.
+/// Returns a modal expiration timestamp `duration_secs` ahead, rounded up to a whole minute
+/// without exceeding `now_unix_secs + MAX_EXPIRY_DAYS * SECS_PER_DAY`.
 pub fn modal_expiry_after(now_unix_secs: i64, duration_secs: i64) -> i64 {
-    let target = now_unix_secs + duration_secs;
-    (target + 59).div_euclid(60) * 60
+    let max_ts = now_unix_secs + MAX_EXPIRY_DAYS * SECS_PER_DAY;
+    let target = (now_unix_secs + duration_secs).min(max_ts);
+    let rounded_up = (target + 59).div_euclid(60) * 60;
+    if rounded_up > max_ts {
+        max_ts.div_euclid(60) * 60
+    } else {
+        rounded_up
+    }
 }
 
 /// Returns the default modal expiration timestamp (7 days ahead, rounded up to a whole minute).
@@ -82,6 +91,24 @@ mod tests {
             modal_expiry_after(now, PRESET_7D_SECS),
             now + 7 * SECS_PER_DAY
         );
+        assert_eq!(
+            modal_expiry_after(now, PRESET_14D_SECS),
+            now + 14 * SECS_PER_DAY
+        );
+        assert_eq!(
+            modal_expiry_after(now, PRESET_30D_SECS),
+            now + 30 * SECS_PER_DAY
+        );
+    }
+
+    #[test]
+    fn modal_expiry_after_clamps_30d_mid_minute() {
+        let now = 1_700_000_055; // 15s past minute
+        let max_ts = now + MAX_EXPIRY_DAYS * SECS_PER_DAY;
+        let ts = modal_expiry_after(now, PRESET_30D_SECS);
+        assert_eq!(ts % 60, 0);
+        assert!(ts <= max_ts);
+        assert_eq!(validate_expiry_timestamp(ts, now), Ok(ts));
     }
 
     #[test]

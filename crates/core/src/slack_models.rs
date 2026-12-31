@@ -10,7 +10,13 @@ pub const ACTION_REVOKE_SECRET: &str = "revoke_secret";
 pub const ACTION_EXPIRY_PRESET_4H: &str = "expiry_preset_4h";
 pub const ACTION_EXPIRY_PRESET_1D: &str = "expiry_preset_1d";
 pub const ACTION_EXPIRY_PRESET_7D: &str = "expiry_preset_7d";
+pub const ACTION_OPEN_PREFERENCES: &str = "open_preferences_modal";
+pub const ACTION_HOME_PREF_INLINE_MODE: &str = "home_pref_inline_mode";
+pub const ACTION_HOME_PREF_EXPIRY: &str = "home_pref_expiry";
+pub const ACTION_HOME_PREF_DELIVERY: &str = "home_pref_delivery";
+pub const ACTION_HOME_REVOKE_WEB_SECRET: &str = "home_revoke_web_secret";
 pub const MODAL_CALLBACK_ID: &str = "create_secret_modal";
+pub const PREFERENCES_MODAL_CALLBACK_ID: &str = "user_preferences_modal";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SlackError {
@@ -60,10 +66,17 @@ impl SlackUser {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SelectedOption {
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct BlockAction {
     pub action_id: String,
     #[serde(default)]
     pub value: Option<String>,
+    #[serde(default)]
+    pub selected_option: Option<SelectedOption>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -143,6 +156,28 @@ impl ViewPayload {
         }
         None
     }
+    /// Finds a `static_select` value inside a dynamically suffixed block ID (e.g. `delivery_mode_block_2`).
+    pub fn find_selected_option_by_prefix(
+        &self,
+        block_prefix: &str,
+        action_id: &str,
+    ) -> Option<String> {
+        let values = &self.state.as_ref()?.values;
+        for (block_id, actions) in values {
+            if !block_id.starts_with(block_prefix) {
+                continue;
+            }
+            if let Some(opt) = actions
+                .get(action_id)
+                .and_then(|a| a.get("selected_option"))
+                .and_then(|o| o.get("value"))
+                .and_then(Value::as_str)
+            {
+                return Some(opt.to_string());
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +185,18 @@ pub struct ModalMetadata {
     pub response_url: String,
     #[serde(default)]
     pub expiry_rev: u32,
+    #[serde(default)]
+    pub delivery_rev: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreferencesModalMetadata {
+    pub parent_view_id: String,
+    pub parent_response_url: String,
+    #[serde(default)]
+    pub parent_expiry_rev: u32,
+    #[serde(default)]
+    pub parent_delivery_rev: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -159,6 +206,8 @@ pub enum InteractionPayload {
     BlockActions {
         team: SlackTeam,
         user: SlackUser,
+        #[serde(default)]
+        trigger_id: Option<String>,
         #[serde(default)]
         response_url: Option<String>,
         #[serde(default)]
@@ -172,6 +221,55 @@ pub enum InteractionPayload {
         user: SlackUser,
         view: ViewPayload,
     },
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SlackEvent {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub tab: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlackEventEnvelope {
+    UrlVerification { challenge: String },
+    EventCallback { team_id: String, event: SlackEvent },
+    Ignored,
+}
+
+/// Parses a Slack Events API JSON envelope (`url_verification` or `event_callback`).
+pub fn parse_slack_event(raw_json: &str) -> Result<SlackEventEnvelope, SlackError> {
+    let raw: Value = serde_json::from_str(raw_json).map_err(|_| SlackError::InvalidPayloadJson)?;
+    match raw.get("type").and_then(Value::as_str) {
+        Some("url_verification") => {
+            let challenge = raw
+                .get("challenge")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or(SlackError::MissingField("challenge"))?
+                .to_string();
+            Ok(SlackEventEnvelope::UrlVerification { challenge })
+        }
+        Some("event_callback") => {
+            let team_id = raw
+                .get("team_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let event_val = raw
+                .get("event")
+                .cloned()
+                .ok_or(SlackError::MissingField("event"))?;
+            let event: SlackEvent =
+                serde_json::from_value(event_val).map_err(|_| SlackError::InvalidPayloadJson)?;
+            Ok(SlackEventEnvelope::EventCallback { team_id, event })
+        }
+        Some(_) => Ok(SlackEventEnvelope::Ignored),
+        None => Err(SlackError::InvalidPayloadJson),
+    }
 }
 
 /// Parses a Slack slash command `application/x-www-form-urlencoded` body.
@@ -392,17 +490,20 @@ mod tests {
             serde_json::from_str("{\"response_url\":\"https://hooks.slack.com/commands/1\"}")
                 .unwrap();
         assert_eq!(legacy.expiry_rev, 0);
+        assert_eq!(legacy.delivery_rev, 0);
 
         let rev: ModalMetadata = serde_json::from_str(
-            "{\"response_url\":\"https://hooks.slack.com/commands/1\",\"expiry_rev\":3}",
+            "{\"response_url\":\"https://hooks.slack.com/commands/1\",\"expiry_rev\":3,\"delivery_rev\":2}",
         )
         .unwrap();
         assert_eq!(rev.expiry_rev, 3);
+        assert_eq!(rev.delivery_rev, 2);
 
         let payload = serde_json::json!({
             "type": "block_actions",
             "team": { "id": "T123" },
             "user": { "id": "U456", "username": "alice" },
+            "trigger_id": "trig_999",
             "view": {
                 "id": "V123",
                 "hash": "hash_abc",
@@ -412,6 +513,12 @@ mod tests {
                     "values": {
                         "expiry_datetime_block_2": {
                             "expiry_datetime_input": { "type": "datetimepicker", "selected_date_time": 1_800_000_000 }
+                        },
+                        "delivery_mode_block_1": {
+                            "delivery_mode_input": {
+                                "type": "static_select",
+                                "selected_option": { "value": "web_silent" }
+                            }
                         }
                     }
                 }
@@ -426,11 +533,13 @@ mod tests {
             .finish();
         match extract_interaction_payload(&form).unwrap() {
             InteractionPayload::BlockActions {
+                trigger_id,
                 response_url,
                 view,
                 actions,
                 ..
             } => {
+                assert_eq!(trigger_id.as_deref(), Some("trig_999"));
                 assert!(response_url.is_none());
                 let v = view.unwrap();
                 assert_eq!(v.id.as_deref(), Some("V123"));
@@ -442,9 +551,73 @@ mod tests {
                     ),
                     Some(("expiry_datetime_block_2".to_string(), 1_800_000_000))
                 );
+                assert_eq!(
+                    v.find_selected_option_by_prefix("delivery_mode_block", "delivery_mode_input")
+                        .as_deref(),
+                    Some("web_silent")
+                );
                 assert_eq!(actions[0].action_id, ACTION_EXPIRY_PRESET_4H);
             }
             _ => panic!("expected BlockActions"),
         }
+    }
+
+    #[test]
+    fn parses_home_static_select_action_and_events_api() {
+        let payload = serde_json::json!({
+            "type": "block_actions",
+            "team": { "id": "T123" },
+            "user": { "id": "U456", "username": "alice" },
+            "actions": [{
+                "action_id": ACTION_HOME_PREF_EXPIRY,
+                "selected_option": { "value": "14d" }
+            }]
+        });
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        match extract_interaction_payload(&form).unwrap() {
+            InteractionPayload::BlockActions { actions, .. } => {
+                assert_eq!(actions[0].action_id, ACTION_HOME_PREF_EXPIRY);
+                assert_eq!(
+                    actions[0]
+                        .selected_option
+                        .as_ref()
+                        .map(|o| o.value.as_str()),
+                    Some("14d")
+                );
+            }
+            _ => panic!("expected BlockActions"),
+        }
+
+        let challenge =
+            parse_slack_event(r#"{"type":"url_verification","challenge":"abc123"}"#).unwrap();
+        assert_eq!(
+            challenge,
+            SlackEventEnvelope::UrlVerification {
+                challenge: "abc123".to_string()
+            }
+        );
+
+        let opened = parse_slack_event(
+            r#"{"type":"event_callback","team_id":"T999","event":{"type":"app_home_opened","user":"U111","tab":"home"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opened,
+            SlackEventEnvelope::EventCallback {
+                team_id: "T999".to_string(),
+                event: SlackEvent {
+                    event_type: "app_home_opened".to_string(),
+                    user: Some("U111".to_string()),
+                    tab: Some("home".to_string()),
+                },
+            }
+        );
+
+        assert_eq!(
+            parse_slack_event(r#"{"type":"app_rate_limited"}"#).unwrap(),
+            SlackEventEnvelope::Ignored
+        );
     }
 }

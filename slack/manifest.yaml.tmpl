@@ -3,6 +3,10 @@ display_information:
   description: Send one-time self-destructing secret messages in Slack
   background_color: "#5E3EA8"
 features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
   bot_user:
     display_name: Secret Message
     always_online: false
@@ -20,6 +24,10 @@ oauth_config:
       - im:write
       - users:read.email
 settings:
+  event_subscriptions:
+    request_url: __APP_URL__/events
+    bot_events:
+      - app_home_opened
   interactivity:
     is_enabled: true
     request_url: __APP_URL__/interactive

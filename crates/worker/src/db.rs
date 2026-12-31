@@ -1,6 +1,25 @@
+use secretmessage_core::{ActiveWebSecretSummary, UserPreferences};
 use serde::{Deserialize, Deserializer};
 use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
+
+#[derive(Debug, Deserialize)]
+struct UserPreferencesRow {
+    always_open_modal: i64,
+    default_expiry_preset: String,
+    default_delivery: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UserActiveWebSecretRow {
+    id_hash: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(deserialize_with = "deserialize_unix_ts")]
+    expires_at: i64,
+    #[serde(default)]
+    notify_on_open: i64,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct StoredSecretRow {
@@ -186,4 +205,74 @@ pub async fn purge_expired(db: &D1Database, now_unix: i64) -> Result<usize> {
         .await?;
     let changes = result.meta()?.and_then(|meta| meta.changes).unwrap_or(0);
     Ok(changes)
+}
+
+pub async fn get_user_preferences(db: &D1Database, user_id: &str) -> Result<UserPreferences> {
+    let row = db
+        .prepare(
+            "SELECT always_open_modal, default_expiry_preset, default_delivery FROM user_preferences WHERE user_id = ?1",
+        )
+        .bind(&[JsValue::from_str(user_id)])?
+        .first::<UserPreferencesRow>(None)
+        .await?;
+
+    Ok(match row {
+        Some(r) => UserPreferences {
+            always_open_modal: r.always_open_modal != 0,
+            default_expiry_preset: r.default_expiry_preset,
+            default_delivery: r.default_delivery,
+        }
+        .sanitized(),
+        None => UserPreferences::default(),
+    })
+}
+
+pub async fn upsert_user_preferences(
+    db: &D1Database,
+    user_id: &str,
+    prefs: &UserPreferences,
+    updated_at: i64,
+) -> Result<()> {
+    let clean = prefs.sanitized();
+    db.prepare(
+        "INSERT INTO user_preferences (user_id, always_open_modal, default_expiry_preset, default_delivery, updated_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id) DO UPDATE SET always_open_modal = excluded.always_open_modal, default_expiry_preset = excluded.default_expiry_preset, default_delivery = excluded.default_delivery, updated_at = excluded.updated_at",
+    )
+    .bind(&[
+        JsValue::from_str(user_id),
+        JsValue::from_f64(if clean.always_open_modal { 1.0 } else { 0.0 }),
+        JsValue::from_str(&clean.default_expiry_preset),
+        JsValue::from_str(&clean.default_delivery),
+        JsValue::from_f64(updated_at as f64),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+pub async fn list_user_active_web_secrets(
+    db: &D1Database,
+    user_id: &str,
+    now_unix: i64,
+) -> Result<Vec<ActiveWebSecretSummary>> {
+    let rows = db
+        .prepare(
+            "SELECT id_hash, label, expires_at, notify_on_open FROM secrets WHERE created_by_user_id = ?1 AND delivery_mode = 'web' AND expires_at > ?2 ORDER BY created_at DESC LIMIT 15",
+        )
+        .bind(&[
+            JsValue::from_str(user_id),
+            JsValue::from_f64(now_unix as f64),
+        ])?
+        .all()
+        .await?
+        .results::<UserActiveWebSecretRow>()?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| ActiveWebSecretSummary {
+            id_hash: r.id_hash,
+            label: r.label,
+            expires_at: r.expires_at,
+            notify_on_open: r.notify_on_open != 0,
+        })
+        .collect())
 }

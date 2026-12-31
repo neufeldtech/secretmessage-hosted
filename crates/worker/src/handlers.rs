@@ -4,39 +4,47 @@ use crate::config::{
 };
 use crate::db::{
     delete_secret_by_owner, delete_secret_by_user, delete_secret_unconditional,
-    find_active_api_token, get_web_secret_status, insert_secret, ping_db, take_secret_atomic,
-    touch_api_token_last_used, ActiveApiToken, NewSecretRow,
+    find_active_api_token, get_user_preferences, get_web_secret_status, insert_secret,
+    list_user_active_web_secrets, ping_db, take_secret_atomic, touch_api_token_last_used,
+    upsert_user_preferences, ActiveApiToken, NewSecretRow,
 };
 use crate::html::{render_home_page, render_setup_page, render_web_reveal_page};
 use crate::slack_http::{
     lookup_user_by_email, open_dm_channel, open_modal, post_chat_message, post_response_url,
-    update_modal, SlackApiError,
+    publish_home_view, push_modal, update_modal, SlackApiError,
 };
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
     DELIVERY_MODE_ACTION_ID, DELIVERY_MODE_BLOCK_ID, DELIVERY_SLACK, DELIVERY_WEB_NOTIFY,
-    DELIVERY_WEB_SILENT, EXPIRY_DATETIME_ACTION_ID, EXPIRY_DATETIME_BLOCK_ID,
-    SECRET_LABEL_ACTION_ID, SECRET_LABEL_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
+    DELIVERY_WEB_SILENT, EXPIRY_DATETIME_ACTION_ID, EXPIRY_DATETIME_BLOCK_ID, INLINE_MODE_INSTANT,
+    PREF_DELIVERY_ACTION_ID, PREF_DELIVERY_BLOCK_ID, PREF_EXPIRY_ACTION_ID, PREF_EXPIRY_BLOCK_ID,
+    PREF_INLINE_MODE_ACTION_ID, PREF_INLINE_MODE_BLOCK_ID, SECRET_LABEL_ACTION_ID,
+    SECRET_LABEL_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
 };
 use secretmessage_core::{
-    build_api_secret_chat_message, build_create_secret_modal, build_delete_original,
-    build_error_ephemeral, build_modal_validation_errors, build_revealed_secret_ephemeral,
-    build_revoked_ephemeral, build_secret_envelope, build_web_link_ephemeral,
-    build_web_opened_notification, decrypt_v1, default_expiry, default_modal_expiry,
-    encode_secret_id, encrypt_v1, extract_bearer_token, extract_interaction_payload,
-    hash_api_token, hash_secret_id, is_valid_id_hash, is_valid_secret_id, modal_expiry_after,
-    parse_slash_command, validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    build_api_secret_chat_message, build_app_home_view, build_create_secret_modal,
+    build_delete_original, build_error_ephemeral, build_modal_validation_errors,
+    build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
+    build_secret_envelope, build_web_link_ephemeral, build_web_opened_notification, decrypt_v1,
+    default_expiry, encode_secret_id, encrypt_v1, extract_bearer_token,
+    extract_interaction_payload, hash_api_token, hash_secret_id, is_valid_id_hash,
+    is_valid_secret_id, modal_expiry_after, parse_slack_event, parse_slash_command,
+    validate_create_secret_request, validate_expiry_timestamp, validate_label,
     validate_response_url, verify_slack_signature, CreateSecretRequest, DeliveryTarget,
-    InteractionPayload, ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D,
-    ACTION_EXPIRY_PRESET_4H, ACTION_EXPIRY_PRESET_7D, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, PRESET_1D_SECS,
-    PRESET_4H_SECS, PRESET_7D_SECS, SECRET_ID_RANDOM_LEN,
+    InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope,
+    UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
+    ACTION_EXPIRY_PRESET_7D, ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY,
+    ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS,
+    MODAL_CALLBACK_ID, NONCE_LEN, PREFERENCES_MODAL_CALLBACK_ID, PRESET_1D_SECS, PRESET_4H_SECS,
+    PRESET_7D_SECS, SECRET_ID_RANDOM_LEN,
 };
 use serde_json::{json, Value};
-use worker::{Context, Env, Method, Request, Response, Result};
+use worker::{Context, D1Database, Env, Method, Request, Response, Result};
 
 const MAX_SLASH_BODY_BYTES: usize = 64 * 1024;
 const MAX_INTERACTIVE_BODY_BYTES: usize = 128 * 1024;
+const MAX_EVENTS_BODY_BYTES: usize = 64 * 1024;
 const MAX_API_BODY_BYTES: usize = 64 * 1024;
 const LOGO_SVG: &str = include_str!("../../../assets/logo.svg");
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
@@ -214,8 +222,9 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
             handle_web_secret_status(&env, id_hash).await
         }
         (Method::Post, "/api/s/reveal") => handle_web_secret_reveal(&mut req, &env, &ctx).await,
-        (Method::Post, "/slash") => handle_slash(&mut req, &env).await,
+        (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
         (Method::Post, "/interactive") => handle_interactive(&mut req, &env, &ctx).await,
+        (Method::Post, "/events") => handle_events(&mut req, &env, &ctx).await,
         (Method::Post, "/api/v1/secrets") => handle_api_create_secret(&mut req, &env, &ctx).await,
         (Method::Delete, p) if p.starts_with("/api/v1/secrets/") => {
             let id_hash = &p["/api/v1/secrets/".len()..];
@@ -279,7 +288,102 @@ async fn handle_health(env: &Env) -> Result<Response> {
     )
 }
 
-async fn handle_slash(req: &mut Request, env: &Env) -> Result<Response> {
+async fn refresh_app_home(
+    db: &D1Database,
+    bot_token: &str,
+    user_id: &str,
+    command: &str,
+    status_banner: Option<&str>,
+) {
+    let prefs = match get_user_preferences(db, user_id).await {
+        Ok(p) => p,
+        Err(err) => {
+            log_warn(
+                "home_load_prefs_failed",
+                json!({ "error": err.to_string() }),
+            );
+            UserPreferences::default()
+        }
+    };
+    let active_links = match list_user_active_web_secrets(db, user_id, now_unix_secs()).await {
+        Ok(links) => links,
+        Err(err) => {
+            log_warn(
+                "home_list_web_links_failed",
+                json!({ "error": err.to_string() }),
+            );
+            Vec::new()
+        }
+    };
+    let view = build_app_home_view(&prefs, &active_links, command, status_banner, APP_VERSION);
+    if let Err(err) = publish_home_view(bot_token, user_id, &view).await {
+        log_error("home_publish_failed", json!({ "error": err.to_string() }));
+    }
+}
+
+async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+    let secrets = match load_secrets(env) {
+        Ok(s) => s,
+        Err(missing) => {
+            log_warn("events_unconfigured", json!({ "missing": missing }));
+            return json_status(
+                503,
+                &json!({
+                    "error": "worker_unconfigured",
+                    "missing_secrets": missing,
+                }),
+            );
+        }
+    };
+
+    let raw_body = match read_body_capped(req, MAX_EVENTS_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(BodyReadError::TooLarge) => return Response::error("Payload Too Large", 413),
+        Err(BodyReadError::ReadFailed) => return Response::error("Bad Request", 400),
+    };
+
+    if !verify_request_signature(req, &raw_body, &secrets) {
+        log_warn("events_invalid_signature", json!({}));
+        return Response::error("Unauthorized", 401);
+    }
+
+    let body_str = match std::str::from_utf8(&raw_body) {
+        Ok(s) => s,
+        Err(_) => return Response::error("Bad Request", 400),
+    };
+
+    let envelope = match parse_slack_event(body_str) {
+        Ok(e) => e,
+        Err(_) => return Response::error("Bad Request", 400),
+    };
+
+    match envelope {
+        SlackEventEnvelope::UrlVerification { challenge } => {
+            json_status(200, &json!({ "challenge": challenge }))
+        }
+        SlackEventEnvelope::EventCallback { team_id, event } => {
+            if !is_team_allowed(env, &team_id) {
+                log_warn("events_team_denied", json!({ "team_id": team_id }));
+                return Response::error("Forbidden", 403);
+            }
+            if event.event_type == "app_home_opened" && event.tab.as_deref() == Some("home") {
+                if let Some(user_id) = event.user.filter(|s| !s.is_empty()) {
+                    if let Ok(db) = env.d1("DB") {
+                        let bot_token = secrets.bot_token;
+                        let command = slack_command(env);
+                        ctx.wait_until(async move {
+                            refresh_app_home(&db, &bot_token, &user_id, &command, None).await;
+                        });
+                    }
+                }
+            }
+            Response::empty()
+        }
+        SlackEventEnvelope::Ignored => Response::empty(),
+    }
+}
+
+async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
     let secrets = match load_secrets(env) {
         Ok(s) => s,
         Err(missing) => {
@@ -329,12 +433,127 @@ async fn handle_slash(req: &mut Request, env: &Env) -> Result<Response> {
         return Response::error("Bad Request", 400);
     }
 
+    let prefs = match env.d1("DB") {
+        Ok(db) => match get_user_preferences(&db, &cmd.user_id).await {
+            Ok(p) => p,
+            Err(err) => {
+                log_warn(
+                    "slash_load_prefs_failed",
+                    json!({ "error": err.to_string() }),
+                );
+                UserPreferences::default()
+            }
+        },
+        Err(err) => {
+            log_warn(
+                "slash_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            UserPreferences::default()
+        }
+    };
+
     let now = now_unix_secs();
     let prefill = if cmd.text.trim().is_empty() {
         None
     } else {
         Some(cmd.text.as_str())
     };
+
+    if let Some(secret_text) = prefill.filter(|_| !prefs.always_open_modal) {
+        if secret_text.chars().count() > MAX_SECRET_CHARS {
+            return Response::from_json(&build_error_ephemeral(
+                ":warning: Secret too long",
+                "Secret messages are limited to 10,000 characters.",
+            ));
+        }
+
+        let (is_web_link, notify_on_open) = match prefs.default_delivery.as_str() {
+            DELIVERY_WEB_NOTIFY => (true, true),
+            DELIVERY_WEB_SILENT => (true, false),
+            _ => (false, false),
+        };
+        let delivery_mode = if is_web_link { "web" } else { "slack" };
+        let expires_at = now + prefs.default_expiry_secs();
+
+        let (secret_id, id_hash, ciphertext) =
+            match store_secret_params(secret_text, &secrets.encryption_key) {
+                Ok(v) => v,
+                Err(reason) => {
+                    log_error("slash_encrypt_failed", json!({ "reason": reason }));
+                    return Response::from_json(&build_error_ephemeral(
+                        ":x: Could not encrypt secret",
+                        "Please try again.",
+                    ));
+                }
+            };
+
+        let db = match env.d1("DB") {
+            Ok(d) => d,
+            Err(err) => {
+                log_error(
+                    "slash_db_binding_missing",
+                    json!({ "error": err.to_string() }),
+                );
+                return Response::from_json(&build_error_ephemeral(
+                    ":x: Database unavailable",
+                    "Please try again.",
+                ));
+            }
+        };
+
+        if let Err(err) = insert_secret(
+            &db,
+            NewSecretRow {
+                id_hash: &id_hash,
+                ciphertext: &ciphertext,
+                expires_at,
+                created_at: now,
+                delivery_mode,
+                label: None,
+                created_by_token_id: None,
+                created_by_user_id: Some(&cmd.user_id),
+                notify_on_open,
+            },
+        )
+        .await
+        {
+            log_error(
+                "slash_db_insert_failed",
+                json!({ "error": err.to_string() }),
+            );
+            return Response::from_json(&build_error_ephemeral(
+                ":x: Could not store secret",
+                "Please try again.",
+            ));
+        }
+
+        let response_payload = if is_web_link {
+            let url = format!(
+                "{}/s#{secret_id}",
+                request_origin(req).trim_end_matches('/')
+            );
+            build_web_link_ephemeral(&url, None, &id_hash, expires_at, notify_on_open)
+        } else {
+            build_secret_envelope(&cmd.user_id, &cmd.user_name, None, &secret_id, expires_at)
+        };
+        let response_url = cmd.response_url;
+        let user_id = cmd.user_id;
+        let bot_token = secrets.bot_token;
+        ctx.wait_until(async move {
+            if let Err(err) = post_response_url(&response_url, &response_payload).await {
+                log_error(
+                    "slash_post_envelope_failed",
+                    json!({ "error": err.to_string() }),
+                );
+            }
+            if is_web_link {
+                refresh_app_home(&db, &bot_token, &user_id, &expected_command, None).await;
+            }
+        });
+
+        return Response::empty();
+    }
 
     if prefill.map(|s| s.chars().count()).unwrap_or(0) > MAX_MODAL_INPUT_CHARS {
         return Response::from_json(&build_error_ephemeral(
@@ -343,9 +562,16 @@ async fn handle_slash(req: &mut Request, env: &Env) -> Result<Response> {
         ));
     }
 
-    let initial_expiry = default_modal_expiry(now);
-    let modal =
-        build_create_secret_modal(&cmd.response_url, initial_expiry, prefill, Some("7d"), 0);
+    let initial_expiry = prefs.default_modal_expiry(now);
+    let modal = build_create_secret_modal(
+        &cmd.response_url,
+        initial_expiry,
+        prefill,
+        prefs.active_quick_preset(),
+        &prefs.default_delivery,
+        0,
+        0,
+    );
     if let Err(err) = open_modal(&secrets.bot_token, &cmd.trigger_id, &modal).await {
         log_error("open_modal_failed", json!({ "error": err.to_string() }));
         return Response::from_json(&build_error_ephemeral(
@@ -399,6 +625,100 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 log_warn("view_submission_team_denied", json!({ "team_id": team.id }));
                 return Response::error("Forbidden", 403);
             }
+
+            if view.callback_id == PREFERENCES_MODAL_CALLBACK_ID {
+                let meta: PreferencesModalMetadata =
+                    match serde_json::from_str(&view.private_metadata) {
+                        Ok(m) => m,
+                        Err(_) => return Response::error("Bad Request", 400),
+                    };
+                if validate_response_url(&meta.parent_response_url).is_err() {
+                    return Response::error("Bad Request", 400);
+                }
+
+                let inline_mode = view
+                    .get_selected_option_value(
+                        PREF_INLINE_MODE_BLOCK_ID,
+                        PREF_INLINE_MODE_ACTION_ID,
+                    )
+                    .unwrap_or_default();
+                let default_expiry_preset = view
+                    .get_selected_option_value(PREF_EXPIRY_BLOCK_ID, PREF_EXPIRY_ACTION_ID)
+                    .unwrap_or_else(|| "7d".to_string());
+                let default_delivery = view
+                    .get_selected_option_value(PREF_DELIVERY_BLOCK_ID, PREF_DELIVERY_ACTION_ID)
+                    .unwrap_or_else(|| DELIVERY_SLACK.to_string());
+
+                let prefs = UserPreferences {
+                    always_open_modal: inline_mode != INLINE_MODE_INSTANT,
+                    default_expiry_preset,
+                    default_delivery,
+                }
+                .sanitized();
+
+                let db = match env.d1("DB") {
+                    Ok(d) => d,
+                    Err(err) => {
+                        log_error(
+                            "prefs_db_binding_missing",
+                            json!({ "error": err.to_string() }),
+                        );
+                        return Response::from_json(&build_modal_validation_errors(&[(
+                            PREF_INLINE_MODE_BLOCK_ID,
+                            "Database unavailable. Please try again.",
+                        )]));
+                    }
+                };
+
+                let now = now_unix_secs();
+                if let Err(err) = upsert_user_preferences(&db, &user.id, &prefs, now).await {
+                    log_error("prefs_upsert_failed", json!({ "error": err.to_string() }));
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        PREF_INLINE_MODE_BLOCK_ID,
+                        "Could not save preferences. Please try again.",
+                    )]));
+                }
+
+                let next_expiry_rev = meta.parent_expiry_rev.wrapping_add(1);
+                let next_delivery_rev = meta.parent_delivery_rev.wrapping_add(1);
+                let next_expiry = prefs.default_modal_expiry(now);
+                let updated_view = build_create_secret_modal(
+                    &meta.parent_response_url,
+                    next_expiry,
+                    None,
+                    prefs.active_quick_preset(),
+                    &prefs.default_delivery,
+                    next_expiry_rev,
+                    next_delivery_rev,
+                );
+                let bot_token = secrets.bot_token;
+                let command = slack_command(env);
+                let parent_view_id = meta.parent_view_id;
+                let user_id = user.id;
+                ctx.wait_until(async move {
+                    if !parent_view_id.is_empty() {
+                        if let Err(err) =
+                            update_modal(&bot_token, &parent_view_id, None, &updated_view).await
+                        {
+                            log_error(
+                                "prefs_parent_update_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    }
+                    refresh_app_home(
+                        &db,
+                        &bot_token,
+                        &user_id,
+                        &command,
+                        Some(":white_check_mark: Preferences saved."),
+                    )
+                    .await;
+                });
+
+                return Response::empty();
+            }
+
             if view.callback_id != MODAL_CALLBACK_ID {
                 return Response::empty();
             }
@@ -434,7 +754,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             };
 
             let delivery = view
-                .get_selected_option_value(DELIVERY_MODE_BLOCK_ID, DELIVERY_MODE_ACTION_ID)
+                .find_selected_option_by_prefix(DELIVERY_MODE_BLOCK_ID, DELIVERY_MODE_ACTION_ID)
                 .unwrap_or_else(|| DELIVERY_SLACK.to_string());
             let (is_web_link, notify_on_open) = match delivery.as_str() {
                 DELIVERY_WEB_NOTIFY => (true, true),
@@ -541,12 +861,18 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 )
             };
             let response_url = meta.response_url;
+            let bot_token = secrets.bot_token;
+            let command = slack_command(env);
+            let user_id = user.id;
             ctx.wait_until(async move {
                 if let Err(err) = post_response_url(&response_url, &response_payload).await {
                     log_error(
                         "modal_post_envelope_failed",
                         json!({ "error": err.to_string() }),
                     );
+                }
+                if is_web_link {
+                    refresh_app_home(&db, &bot_token, &user_id, &command, None).await;
                 }
             });
 
@@ -555,6 +881,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
         InteractionPayload::BlockActions {
             team,
             user,
+            trigger_id,
             response_url,
             view,
             actions,
@@ -568,12 +895,10 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 return Response::empty();
             };
 
-            if let Some((duration_secs, preset_label)) = match action.action_id.as_str() {
-                ACTION_EXPIRY_PRESET_4H => Some((PRESET_4H_SECS, "4h")),
-                ACTION_EXPIRY_PRESET_1D => Some((PRESET_1D_SECS, "1d")),
-                ACTION_EXPIRY_PRESET_7D => Some((PRESET_7D_SECS, "7d")),
-                _ => None,
-            } {
+            if action.action_id == ACTION_OPEN_PREFERENCES {
+                let Some(trigger_id) = trigger_id.filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
                 let Some(view) = view else {
                     return Response::empty();
                 };
@@ -588,6 +913,158 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     return Response::empty();
                 }
 
+                let prefs = match env.d1("DB") {
+                    Ok(db) => match get_user_preferences(&db, &user.id).await {
+                        Ok(p) => p,
+                        Err(err) => {
+                            log_warn(
+                                "open_prefs_load_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                            UserPreferences::default()
+                        }
+                    },
+                    Err(_) => UserPreferences::default(),
+                };
+                let pref_meta = PreferencesModalMetadata {
+                    parent_view_id: view_id,
+                    parent_response_url: meta.response_url,
+                    parent_expiry_rev: meta.expiry_rev,
+                    parent_delivery_rev: meta.delivery_rev,
+                };
+                let modal = build_preferences_modal(&prefs, &pref_meta);
+                if let Err(err) = push_modal(&secrets.bot_token, &trigger_id, &modal).await {
+                    log_error("push_modal_failed", json!({ "error": err.to_string() }));
+                }
+                return Response::empty();
+            }
+
+            if matches!(
+                action.action_id.as_str(),
+                ACTION_HOME_PREF_INLINE_MODE | ACTION_HOME_PREF_EXPIRY | ACTION_HOME_PREF_DELIVERY
+            ) {
+                let Some(selected) = action.selected_option.map(|o| o.value) else {
+                    return Response::empty();
+                };
+                let db = match env.d1("DB") {
+                    Ok(d) => d,
+                    Err(err) => {
+                        log_error(
+                            "home_pref_db_binding_missing",
+                            json!({ "error": err.to_string() }),
+                        );
+                        return Response::empty();
+                    }
+                };
+                let mut prefs = match get_user_preferences(&db, &user.id).await {
+                    Ok(p) => p,
+                    Err(err) => {
+                        log_warn("home_pref_load_failed", json!({ "error": err.to_string() }));
+                        UserPreferences::default()
+                    }
+                };
+                match action.action_id.as_str() {
+                    ACTION_HOME_PREF_INLINE_MODE => {
+                        prefs.always_open_modal = selected != INLINE_MODE_INSTANT;
+                    }
+                    ACTION_HOME_PREF_EXPIRY => {
+                        prefs.default_expiry_preset = selected;
+                    }
+                    ACTION_HOME_PREF_DELIVERY => {
+                        prefs.default_delivery = selected;
+                    }
+                    _ => {}
+                }
+                let clean = prefs.sanitized();
+                if let Err(err) =
+                    upsert_user_preferences(&db, &user.id, &clean, now_unix_secs()).await
+                {
+                    log_error(
+                        "home_pref_upsert_failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                    return Response::empty();
+                }
+
+                let bot_token = secrets.bot_token;
+                let command = slack_command(env);
+                let user_id = user.id;
+                ctx.wait_until(async move {
+                    refresh_app_home(
+                        &db,
+                        &bot_token,
+                        &user_id,
+                        &command,
+                        Some(":white_check_mark: Preferences saved."),
+                    )
+                    .await;
+                });
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_HOME_REVOKE_WEB_SECRET {
+                let id_hash = action.value.unwrap_or_default();
+                let db = match env.d1("DB") {
+                    Ok(d) => d,
+                    Err(err) => {
+                        log_error(
+                            "home_revoke_db_binding_missing",
+                            json!({ "error": err.to_string() }),
+                        );
+                        return Response::empty();
+                    }
+                };
+                let revoked = if !is_valid_id_hash(&id_hash) {
+                    false
+                } else {
+                    match delete_secret_by_user(&db, &id_hash, &user.id).await {
+                        Ok(deleted) => deleted,
+                        Err(err) => {
+                            log_error(
+                                "home_revoke_db_delete_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                            false
+                        }
+                    }
+                };
+                let banner = if revoked {
+                    ":wastebasket: External link revoked."
+                } else {
+                    ":question: Link was already opened, revoked, or expired."
+                };
+                let bot_token = secrets.bot_token;
+                let command = slack_command(env);
+                let user_id = user.id;
+                ctx.wait_until(async move {
+                    refresh_app_home(&db, &bot_token, &user_id, &command, Some(banner)).await;
+                });
+                return Response::empty();
+            }
+
+            if let Some((duration_secs, preset_label)) = match action.action_id.as_str() {
+                ACTION_EXPIRY_PRESET_4H => Some((PRESET_4H_SECS, "4h")),
+                ACTION_EXPIRY_PRESET_1D => Some((PRESET_1D_SECS, "1d")),
+                ACTION_EXPIRY_PRESET_7D => Some((PRESET_7D_SECS, "7d")),
+                _ => None,
+            } {
+                let Some(view) = view else {
+                    return Response::empty();
+                };
+                let Some(view_id) = view.id.clone().filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
+                let meta: ModalMetadata = match serde_json::from_str(&view.private_metadata) {
+                    Ok(m) => m,
+                    Err(_) => return Response::empty(),
+                };
+                if validate_response_url(&meta.response_url).is_err() {
+                    return Response::empty();
+                }
+
+                let selected_delivery = view
+                    .find_selected_option_by_prefix(DELIVERY_MODE_BLOCK_ID, DELIVERY_MODE_ACTION_ID)
+                    .unwrap_or_else(|| DELIVERY_SLACK.to_string());
                 let next_rev = meta.expiry_rev.wrapping_add(1);
                 let next_expiry = modal_expiry_after(now_unix_secs(), duration_secs);
                 let updated_view = build_create_secret_modal(
@@ -595,7 +1072,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     next_expiry,
                     None,
                     Some(preset_label),
+                    &selected_delivery,
                     next_rev,
+                    meta.delivery_rev,
                 );
                 let bot_token = secrets.bot_token;
                 let view_hash = view.hash;
