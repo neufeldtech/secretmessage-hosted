@@ -21,6 +21,7 @@ pub const ACTION_HOME_PREF_INLINE_MODE: &str = "home_pref_inline_mode";
 pub const ACTION_HOME_PREF_EXPIRY: &str = "home_pref_expiry";
 pub const ACTION_HOME_PREF_DELIVERY: &str = "home_pref_delivery";
 pub const ACTION_HOME_REVOKE_WEB_SECRET: &str = "home_revoke_web_secret";
+pub const ACTION_HOME_RUN_DOCTOR: &str = "home_run_doctor";
 pub const MODAL_CALLBACK_ID: &str = "create_secret_modal";
 pub const PREFERENCES_MODAL_CALLBACK_ID: &str = "user_preferences_modal";
 pub const API_TOKENS_MODAL_CALLBACK_ID: &str = "api_tokens_modal";

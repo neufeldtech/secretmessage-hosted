@@ -41,11 +41,11 @@ pub use slack_models::{
     ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
     ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
     ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN,
-    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_TOKENS_MODAL,
-    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
-    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
-    API_TOKEN_CREATED_MODAL_CALLBACK_ID, CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID,
-    PREFERENCES_MODAL_CALLBACK_ID,
+    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
+    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES,
+    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
+    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
 pub use slack_ui::{
     build_api_secret_chat_message, build_api_token_created_modal, build_api_tokens_modal,
@@ -55,18 +55,18 @@ pub use slack_ui::{
     build_revoked_ephemeral, build_secret_envelope, build_token_reconnect_ephemeral,
     build_web_link_ephemeral, build_web_opened_notification, chunk_secret_text,
     delivery_mode_block_id, expiry_datetime_block_id, expiry_presets_block_id,
-    ActiveApiTokenSummary, ActiveWebSecretSummary, AppHomeApiTokens, UpgradeNotice,
-    API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID, API_TOKEN_VALUE_ACTION_ID,
+    ActiveApiTokenSummary, ActiveWebSecretSummary, AppHomeApiTokens, AppHomeDoctorSummary,
+    UpgradeNotice, API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID, API_TOKEN_VALUE_ACTION_ID,
     API_TOKEN_VALUE_BLOCK_ID, INLINE_MODE_INSTANT, INLINE_MODE_MODAL, MAX_BLOCK_TEXT_CHARS,
     MAX_MODAL_INPUT_CHARS, MAX_UI_API_TOKENS, UPGRADE_NOTICE_BLOCK_ID,
 };
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};
 pub use upgrade::{
     build_oauth_authorize_url, encode_form_pairs, evaluate_upgrade, extract_cookie,
-    has_dm_alert_scopes, is_admin_user, is_same_origin_post, is_valid_slack_app_id,
-    is_valid_slack_team_id, missing_required_scopes, normalize_scopes_csv, parse_form_param,
-    parse_scopes_csv, sign_oauth_state, sign_upgrade_token, slack_app_manifest_url,
-    slack_app_oauth_url, slack_app_redirect_url, verify_oauth_state, verify_upgrade_token,
-    OAuthStateClaims, UpgradeEvaluation, UpgradeTokenClaims, OAUTH_STATE_TTL_SECS,
-    REQUIRED_BOT_SCOPES, UPGRADE_TOKEN_TTL_SECS,
+    has_dm_alert_scopes, is_admin_user, is_newer_version, is_same_origin_post,
+    is_valid_slack_app_id, is_valid_slack_team_id, missing_required_scopes, normalize_scopes_csv,
+    parse_form_param, parse_scopes_csv, parse_semver, sign_oauth_state, sign_upgrade_token,
+    slack_app_manifest_url, slack_app_oauth_url, slack_app_redirect_url, verify_oauth_state,
+    verify_upgrade_token, OAuthStateClaims, UpgradeEvaluation, UpgradeTokenClaims,
+    OAUTH_STATE_TTL_SECS, REQUIRED_BOT_SCOPES, UPGRADE_TOKEN_TTL_SECS,
 };

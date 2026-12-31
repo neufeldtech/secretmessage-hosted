@@ -4,6 +4,26 @@ use secretmessage_core::{
     slack_app_oauth_url, slack_app_redirect_url, UpgradeEvaluation, REQUIRED_BOT_SCOPES,
 };
 
+pub struct HomePageModel<'a> {
+    pub origin: &'a str,
+    pub command: &'a str,
+    pub version: &'a str,
+    pub status: &'a ConfigStatus,
+    pub d1_ok: bool,
+    pub evaluation: &'a UpgradeEvaluation,
+    pub home_tab_enabled: Option<bool>,
+    pub events_verified: bool,
+    pub token_source: Option<&'static str>,
+    pub team_pinned: bool,
+    pub admin_restricted: bool,
+    pub oauth_configured: bool,
+    pub manifest_sync_configured: bool,
+    pub live_checked: bool,
+    pub live_auth_ok: Option<bool>,
+    pub latest_release: Option<&'a str>,
+    pub update_available: bool,
+}
+
 pub struct UpgradePageModel<'a> {
     pub origin: &'a str,
     pub command: &'a str,
@@ -64,21 +84,140 @@ const STYLES: &str = r#"
   a { color: var(--accent); }
 "#;
 
-pub fn render_home_page(
-    base_url: &str,
-    command: &str,
-    status: &ConfigStatus,
-    d1_ok: bool,
-    version: &str,
-) -> String {
-    let badge = if d1_ok && status.configured {
-        r#"<span class="badge ok">Ready</span>"#
-    } else {
+pub fn render_home_page(model: &HomePageModel<'_>) -> String {
+    let setup_ok = model.d1_ok && model.status.configured;
+    let attention = model.evaluation.needs_upgrade()
+        || !model.events_verified
+        || model.update_available
+        || model.live_auth_ok == Some(false);
+    let badge = if !setup_ok {
         r#"<span class="badge warn">Setup needed</span>"#
+    } else if attention {
+        r#"<span class="badge warn">Attention needed</span>"#
+    } else {
+        r#"<span class="badge ok">Ready</span>"#
     };
-    let esc_cmd = escape_html(command);
-    let esc_ver = escape_html(version);
-    let esc_base = escape_html(base_url.trim_end_matches('/'));
+    let esc_cmd = escape_html(model.command);
+    let esc_ver = escape_html(model.version);
+    let esc_base = escape_html(model.origin.trim_end_matches('/'));
+
+    let d1_line = if model.d1_ok {
+        r#"<li class="ok"><strong>D1 Database (DB):</strong> Connected</li>"#
+    } else {
+        r#"<li class="warn"><strong>D1 Database (DB):</strong> Unavailable — run D1 migrations</li>"#
+    };
+
+    let mut secret_items = String::new();
+    for name in [
+        "APP_ENCRYPTION_KEY",
+        "SLACK_SIGNING_SECRET",
+        "SLACK_BOT_TOKEN",
+    ] {
+        if model.status.missing_secrets.contains(&name) {
+            secret_items.push_str(&format!(
+                r#"<li class="warn"><strong><code>{name}</code>:</strong> Missing</li>"#
+            ));
+        } else if name == "SLACK_BOT_TOKEN" && model.token_source == Some("oauth_d1") {
+            secret_items.push_str(&format!(
+                r#"<li class="ok"><strong><code>{name}</code>:</strong> Connected via OAuth (encrypted in D1)</li>"#
+            ));
+        } else {
+            secret_items.push_str(&format!(
+                r#"<li class="ok"><strong><code>{name}</code>:</strong> Configured</li>"#
+            ));
+        }
+    }
+
+    let scopes_line = if !model.evaluation.scopes_known {
+        r#"<li class="muted"><strong>Bot scopes:</strong> Not checked yet — run Doctor Check or <code>/secret</code></li>"#.to_string()
+    } else if model.evaluation.missing_scopes.is_empty() {
+        format!(
+            r#"<li class="ok"><strong>Bot scopes:</strong> {}/{} required granted</li>"#,
+            REQUIRED_BOT_SCOPES.len(),
+            REQUIRED_BOT_SCOPES.len()
+        )
+    } else {
+        let missing = model
+            .evaluation
+            .missing_scopes
+            .iter()
+            .map(|s| format!("<code>{}</code>", escape_html(s)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            r#"<li class="warn"><strong>Bot scopes:</strong> Missing {missing} — <a href="/upgrade">Update app</a></li>"#
+        )
+    };
+
+    let home_events_line = match (model.events_verified, model.home_tab_enabled) {
+        (true, Some(false)) => {
+            r#"<li class="warn"><strong>App Home &amp; <code>/events</code>:</strong> <code>/events</code> verified, but App Home tab is disabled — <a href="/upgrade">Update app</a></li>"#
+        }
+        (true, _) => {
+            r#"<li class="ok"><strong>App Home &amp; <code>/events</code>:</strong> Verified</li>"#
+        }
+        (false, _) if model.status.configured => {
+            r#"<li class="warn"><strong>App Home &amp; <code>/events</code>:</strong> Not yet verified — open <strong>Event Subscriptions</strong> in Slack App settings, click <strong>Retry</strong>, and <strong>Save Changes</strong></li>"#
+        }
+        (false, _) => {
+            r#"<li class="muted"><strong>App Home &amp; <code>/events</code>:</strong> Waiting for Slack secrets</li>"#
+        }
+    };
+
+    let team_label = if model.team_pinned {
+        r#"<span class="ok">pinned</span>"#
+    } else {
+        r#"<span class="muted">unset (optional)</span>"#
+    };
+    let admin_label = if model.admin_restricted {
+        r#"<span class="ok">restricted</span>"#
+    } else {
+        r#"<span class="muted">all workspace members (optional)</span>"#
+    };
+    let upgrade_mode = match (model.oauth_configured, model.manifest_sync_configured) {
+        (true, true) => "OAuth reinstall + Manifest Auto-Sync enabled",
+        (true, false) => "OAuth reinstall enabled (manual manifest sync)",
+        (false, true) => "Manifest Auto-Sync enabled (manual reinstall)",
+        (false, false) => "Manual copy-paste upgrades",
+    };
+
+    let live_section = if model.live_checked {
+        let auth_line = match model.live_auth_ok {
+            Some(true) => {
+                r#"<li class="ok"><strong>Slack <code>auth.test</code>:</strong> Connected</li>"#
+            }
+            Some(false) => {
+                r#"<li class="warn"><strong>Slack <code>auth.test</code>:</strong> Token invalid or disconnected — <a href="/upgrade">Reconnect</a></li>"#
+            }
+            None => {
+                r#"<li class="muted"><strong>Slack <code>auth.test</code>:</strong> Skipped (bot token not configured)</li>"#
+            }
+        };
+        let release_line = match model.latest_release {
+            Some(latest) if model.update_available => {
+                let esc_latest = escape_html(latest);
+                format!(
+                    r#"<li class="warn"><strong>Latest release:</strong> Update available: <code>{esc_latest}</code> (running <code>v{esc_ver}</code>) — <a href="https://github.com/neufeldtech/secretmessage-hosted/releases/tag/{esc_latest}" target="_blank" rel="noopener noreferrer">View release</a></li>"#
+                )
+            }
+            Some(latest) => {
+                let esc_latest = escape_html(latest);
+                format!(
+                    r#"<li class="ok"><strong>Latest release:</strong> Up to date (<code>{esc_latest}</code>)</li>"#
+                )
+            }
+            None => {
+                r#"<li class="muted"><strong>Latest release:</strong> Could not reach GitHub releases</li>"#
+                    .to_string()
+            }
+        };
+        format!(
+            r#"<p style="margin:0.85rem 0 0.25rem;"><strong>Live Checks</strong></p><ul>{auth_line}{release_line}</ul>"#
+        )
+    } else {
+        r#"<p class="muted" style="font-size:0.88rem;margin:0.85rem 0 0;">Click <strong>Run Doctor Check</strong> to test Slack <code>auth.test</code> and check GitHub for newer releases on demand.</p>"#
+            .to_string()
+    };
 
     format!(
         r#"<!doctype html>
@@ -100,8 +239,26 @@ pub fn render_home_page(
       </div>
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
       <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Settings</strong> or the App Home tab).</p>
-      <p><a class="btn" href="/setup">Open Setup Guide</a> &nbsp; <a class="btn-secondary" href="/upgrade">App Upgrade Status</a> &nbsp; <a href="/health">Health JSON</a></p>
-      <p class="muted" style="font-size:0.85rem;">Origin: <code>{esc_base}</code></p>
+      <p style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;">
+        <a class="btn" href="/?check=1">Run Doctor Check</a>
+        <a class="btn-secondary" href="/setup">Setup Guide</a>
+        <a class="btn-secondary" href="/upgrade">App Upgrade Status</a>
+        <a href="/health">Health JSON</a>
+      </p>
+      <p class="muted" style="font-size:0.85rem;margin-bottom:0;">Origin: <code>{esc_base}</code></p>
+    </div>
+
+    <div class="card">
+      <h2>Health &amp; Setup Checklist (Doctor)</h2>
+      <ul>
+        {d1_line}
+        {secret_items}
+        {scopes_line}
+        {home_events_line}
+        <li><strong>Workspace hardening:</strong> <code>ALLOWED_TEAM_ID</code> {team_label} · <code>ADMIN_USER_IDS</code> {admin_label}</li>
+        <li><strong>Mobile upgrades:</strong> {upgrade_mode}</li>
+      </ul>
+      {live_section}
     </div>
   </main>
 </body>
@@ -204,14 +361,19 @@ npx wrangler secret put SLACK_BOT_TOKEN</code></pre>
     </div>
 
     <div class="card">
-      <h2>3. Verify Installation</h2>
-      <pre><code>./scripts/doctor.sh {esc_origin}</code></pre>
-      <p class="muted">Once all checks pass, optionally set <code>ALLOWED_TEAM_ID</code> under <code>vars</code> in your Wrangler config to reject webhooks from any other Slack workspace.</p>
+      <h2>3. Verify Event Subscriptions (for App Home)</h2>
+      <p>Because Slack tests <code>{esc_origin}/events</code> during app creation (before <code>SLACK_SIGNING_SECRET</code> is set), open <strong>Event Subscriptions</strong> in your Slack App settings, click <strong>Retry</strong>, and click <strong>Save Changes</strong> so App Home events start delivering.</p>
     </div>
 
     <div class="card">
-      <h2>4. Optional: Per-Vendor REST API Tokens</h2>
-      <p>Mint separate revocable bearer tokens stored strictly as SHA-256 hashes in D1 (no raw tokens saved; Slack envelopes display the registered token name):</p>
+      <h2>4. Verify Installation</h2>
+      <pre><code>./scripts/doctor.sh {esc_origin}</code></pre>
+      <p class="muted">You can also click <strong>Run Doctor Check</strong> on <a href="/">the status page</a> (or inside Slack <strong>App Home</strong>). Once all checks pass, optionally set <code>ALLOWED_TEAM_ID</code> (and <code>ADMIN_USER_IDS</code>) under <code>vars</code> in your Wrangler config.</p>
+    </div>
+
+    <div class="card">
+      <h2>5. Optional: Per-Vendor REST API Tokens</h2>
+      <p>Manage separate revocable bearer tokens stored strictly as SHA-256 hashes in D1 directly in Slack (<strong>App Home</strong> or <code>{esc_cmd}</code> → <strong>⚙️ Settings</strong> → <strong>Manage Tokens</strong>) or via CLI:</p>
       <pre><code>./scripts/api-token.sh create --name "GitHub Actions"
 ./scripts/api-token.sh list
 ./scripts/api-token.sh revoke "GitHub Actions"
@@ -220,12 +382,12 @@ curl -X POST {esc_origin}/api/v1/secrets \
   -H "Authorization: Bearer sm_..." \
   -H "Content-Type: application/json" \
   -d '{{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD"}}'</code></pre>
-      <p class="muted">Send to a Slack channel (<code>channel</code>), user DM (<code>user</code>), email (<code>email</code>), or return a bot-safe external one-time URL (<code>"link": true</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
+      <p class="muted">Send to a Slack channel (<code>channel</code> — ID recommended; lowercase names like <code>#ops-alerts</code> also accepted), user DM (<code>user</code>), email (<code>email</code>), or return a bot-safe external one-time URL (<code>"link": true</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
       <p><a href="/upgrade">App Upgrade Status</a> · <a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
     </div>
 
     <div class="card">
-      <h2>5. Optional: Phone-Only Upgrades &amp; Reinstalls</h2>
+      <h2>6. Optional: Phone-Only Upgrades &amp; Reinstalls</h2>
       <p class="muted">Enable 1-tap Slack permission updates and reinstalls from your phone without CLI access by adding optional bindings:</p>
       <pre><code># Under vars (non-secret):
 #   SLACK_CLIENT_ID        (Basic Information &gt; App Credentials)

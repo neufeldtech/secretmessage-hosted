@@ -35,6 +35,7 @@ else
   console.log(`OAUTH_CONFIGURED=${d.oauth_configured === true ? "true" : "false"}`);
   console.log(`MANIFEST_SYNC=${d.manifest_sync_configured === true ? "true" : "false"}`);
   console.log(`TOKEN_SOURCE=${d.token_source || "unknown"}`);
+  console.log(`EVENTS_VERIFIED=${d.events_verified === true ? "true" : "false"}`);
   ' 2>/dev/null || true)"
   VERSION="$(printf '%s\n' "${eval_out}" | sed -n 's/^VERSION=//p')"
   D1_STATUS="$(printf '%s\n' "${eval_out}" | sed -n 's/^D1=//p')"
@@ -45,6 +46,7 @@ else
   OAUTH_CONFIGURED="$(printf '%s\n' "${eval_out}" | sed -n 's/^OAUTH_CONFIGURED=//p')"
   MANIFEST_SYNC="$(printf '%s\n' "${eval_out}" | sed -n 's/^MANIFEST_SYNC=//p')"
   TOKEN_SOURCE="$(printf '%s\n' "${eval_out}" | sed -n 's/^TOKEN_SOURCE=//p')"
+  EVENTS_VERIFIED="$(printf '%s\n' "${eval_out}" | sed -n 's/^EVENTS_VERIFIED=//p')"
 
   if [ "${D1_STATUS}" != "ok" ]; then
     echo "    FAIL: D1 status is '${D1_STATUS}'" >&2
@@ -60,6 +62,10 @@ else
   if [ "${UPGRADE_NEEDED}" = "true" ]; then
     echo "    WARN: Slack app upgrade needed (missing_scopes=${MISSING_SCOPES:-none})."
     echo "          Visit ${WORKER_URL}/upgrade (or tap Update App inside /secret)."
+  fi
+  if [ "${CONFIGURED}" = "true" ] && [ "${EVENTS_VERIFIED}" != "true" ]; then
+    echo "    WARN: Slack Event Subscriptions (/events) are not verified yet — App Home won't load until verified."
+    echo "          Open Event Subscriptions in your Slack App settings, click Retry, and click Save Changes."
   fi
 
   LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null | node -e '

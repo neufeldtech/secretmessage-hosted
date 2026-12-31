@@ -7,11 +7,12 @@ pub use crate::preferences::{DELIVERY_SLACK, DELIVERY_WEB_NOTIFY, DELIVERY_WEB_S
 use crate::slack_models::{
     ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_SELECT,
     ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE,
-    ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_MODAL_REVOKE_API_TOKEN,
-    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES,
-    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
-    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
+    ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR,
+    ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_TOKENS_MODAL,
+    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
+    API_TOKEN_CREATED_MODAL_CALLBACK_ID, CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID,
+    PREFERENCES_MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -92,6 +93,23 @@ pub struct AppHomeApiTokens<'a> {
     pub tokens: &'a [ActiveApiTokenSummary],
     pub api_endpoint: &'a str,
     pub admin_restricted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppHomeDoctorSummary {
+    pub scopes_granted: usize,
+    pub scopes_required: usize,
+    pub missing_scopes: Vec<&'static str>,
+    pub events_verified: bool,
+    pub home_tab_enabled: Option<bool>,
+    pub token_source: Option<&'static str>,
+    pub team_pinned: bool,
+    pub admin_restricted: bool,
+    pub oauth_configured: bool,
+    pub manifest_sync_configured: bool,
+    pub live_auth_ok: Option<bool>,
+    pub latest_release: Option<String>,
+    pub update_available: bool,
 }
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
@@ -731,11 +749,13 @@ pub fn build_modal_view_update_response(view: Value) -> Value {
 }
 
 /// Builds the Slack App Home tab view showing live user defaults, active external links,
-/// and (for admins) external REST API token management controls.
+/// and (for admins) external REST API token management and Doctor health controls.
+#[allow(clippy::too_many_arguments)]
 pub fn build_app_home_view(
     prefs: &UserPreferences,
     active_links: &[ActiveWebSecretSummary],
     api_tokens: Option<AppHomeApiTokens<'_>>,
+    doctor: Option<&AppHomeDoctorSummary>,
     command: &str,
     status_banner: Option<&str>,
     upgrade_notice: Option<&UpgradeNotice>,
@@ -916,6 +936,90 @@ pub fn build_app_home_view(
                 }));
             }
         }
+    }
+
+    if let Some(doc) = doctor {
+        let version_line = match doc.latest_release.as_deref() {
+            Some(latest) if doc.update_available => {
+                format!(
+                    "• *Version:* `v{version}` — :arrow_up: `{}` available",
+                    escape_slack_mrkdwn(latest)
+                )
+            }
+            Some(_) => format!("• *Version:* `v{version}` — up to date"),
+            None => format!("• *Version:* `v{version}`"),
+        };
+        let scopes_line = if doc.missing_scopes.is_empty() {
+            format!(
+                "• *Scopes:* `{}/{}` granted",
+                doc.scopes_granted, doc.scopes_required
+            )
+        } else {
+            let missing = doc
+                .missing_scopes
+                .iter()
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("• *Scopes:* :warning: Missing {missing}")
+        };
+        let events_line = if doc.events_verified {
+            "• *Events (`/events`):* Verified".to_string()
+        } else {
+            "• *Events (`/events`):* :warning: Not verified — Event Subscriptions → Retry → Save"
+                .to_string()
+        };
+        let home_line = match doc.home_tab_enabled {
+            Some(false) => " · App Home disabled",
+            _ => "",
+        };
+        let token_label = match doc.token_source {
+            Some("oauth_d1") => "OAuth (encrypted D1)",
+            Some("worker_secret") => "Worker secret",
+            _ => "Missing",
+        };
+        let auth_suffix = match doc.live_auth_ok {
+            Some(true) => " · `auth.test` OK",
+            Some(false) => " · :x: `auth.test` disconnected",
+            None => "",
+        };
+        let team_label = if doc.team_pinned {
+            "`ALLOWED_TEAM_ID` pinned"
+        } else {
+            "`ALLOWED_TEAM_ID` unset"
+        };
+        let admin_label = if doc.admin_restricted {
+            "`ADMIN_USER_IDS` restricted"
+        } else {
+            "all members admin"
+        };
+        let phone_label = match (doc.oauth_configured, doc.manifest_sync_configured) {
+            (true, true) => "OAuth + Manifest Sync",
+            (true, false) => "OAuth",
+            (false, true) => "Manifest Sync",
+            (false, false) => "manual upgrades",
+        };
+
+        blocks.push(json!({ "type": "divider" }));
+        blocks.push(json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": format!(
+                    "*App health (Doctor)*\n{version_line}\n{scopes_line}\n{events_line}{home_line}\n• *Bot token:* {token_label}{auth_suffix}\n• *Hardening:* {team_label} · {admin_label} · {phone_label}"
+                )
+            },
+            "accessory": {
+                "type": "button",
+                "action_id": ACTION_HOME_RUN_DOCTOR,
+                "text": {
+                    "type": "plain_text",
+                    "text": "🩺 Run Doctor",
+                    "emoji": true
+                },
+                "value": "doctor"
+            }
+        }));
     }
 
     blocks.push(json!({
@@ -1653,6 +1757,7 @@ mod tests {
             &prefs,
             &links,
             None,
+            None,
             "/secret",
             Some("Saved!"),
             Some(&notice),
@@ -1671,6 +1776,7 @@ mod tests {
         assert!(serialized.contains(ACTION_HOME_PREF_DELIVERY));
         assert!(!serialized.contains(ACTION_OPEN_CREATE_API_TOKEN_MODAL));
         assert!(!serialized.contains(ACTION_HOME_REVOKE_API_TOKEN));
+        assert!(!serialized.contains(ACTION_HOME_RUN_DOCTOR));
 
         let tokens = vec![ActiveApiTokenSummary {
             token_id: "tok_0123456789abcdef".to_string(),
@@ -1679,6 +1785,21 @@ mod tests {
             created_at: 1_798_000_000,
             last_used_at: Some(1_798_100_000),
         }];
+        let doctor = AppHomeDoctorSummary {
+            scopes_granted: 5,
+            scopes_required: 5,
+            missing_scopes: vec![],
+            events_verified: false,
+            home_tab_enabled: Some(true),
+            token_source: Some("worker_secret"),
+            team_pinned: true,
+            admin_restricted: true,
+            oauth_configured: true,
+            manifest_sync_configured: false,
+            live_auth_ok: Some(true),
+            latest_release: Some("v0.4.0".to_string()),
+            update_available: true,
+        };
         let admin_home = build_app_home_view(
             &prefs,
             &links,
@@ -1687,10 +1808,11 @@ mod tests {
                 api_endpoint: "https://example.workers.dev/api/v1/secrets",
                 admin_restricted: true,
             }),
+            Some(&doctor),
             "/secret",
             None,
             None,
-            "0.2.0",
+            "0.3.1",
         );
         let admin_serialized = serde_json::to_string(&admin_home["blocks"]).unwrap();
         assert!(admin_serialized.contains(ACTION_OPEN_CREATE_API_TOKEN_MODAL));
@@ -1700,6 +1822,12 @@ mod tests {
         assert!(admin_serialized.contains("∗bot∗"));
         assert!(!admin_serialized.contains("<!channel>"));
         assert!(admin_serialized.contains("Revoke API token?"));
+        assert!(admin_serialized.contains(ACTION_HOME_RUN_DOCTOR));
+        assert!(admin_serialized.contains("App health (Doctor)"));
+        assert!(admin_serialized.contains("v0.4.0"));
+        assert!(admin_serialized.contains("available"));
+        assert!(admin_serialized.contains("auth.test` OK"));
+        assert!(admin_serialized.contains("Event Subscriptions → Retry → Save"));
     }
 
     #[test]

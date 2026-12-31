@@ -404,6 +404,32 @@ pub fn is_same_origin_post(
     }
 }
 
+/// Parses a SemVer string (`vX.Y.Z` or `X.Y.Z`, ignoring any prerelease/build suffix).
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    let no_prefix = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core = no_prefix.split(&['-', '+'][..]).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Returns `true` when `latest` parses as a strictly newer SemVer than `current`.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    matches!(
+        (parse_semver(current), parse_semver(latest)),
+        (Some(c), Some(l)) if l > c
+    )
+}
+
 /// Extracts a named cookie value from an HTTP `Cookie` header.
 pub fn extract_cookie<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
     for part in cookie_header.split(';') {
@@ -598,5 +624,22 @@ mod tests {
             Some("https://evil.example")
         ));
         assert!(!is_same_origin_post(expected, None, None));
+    }
+
+    #[test]
+    fn parses_and_compares_semver_tags() {
+        assert_eq!(parse_semver("v0.3.1"), Some((0, 3, 1)));
+        assert_eq!(parse_semver(" 1.2.3-rc.1+build "), Some((1, 2, 3)));
+        assert_eq!(parse_semver("V0.10.0"), Some((0, 10, 0)));
+        assert_eq!(parse_semver("0.3"), None);
+        assert_eq!(parse_semver("not-a-version"), None);
+
+        assert!(is_newer_version("0.3.0", "v0.3.1"));
+        assert!(is_newer_version("0.3.1", "v0.4.0"));
+        assert!(is_newer_version("0.9.0", "v0.10.0"));
+        assert!(is_newer_version("0.9.9", "v1.0.0"));
+        assert!(!is_newer_version("0.3.1", "v0.3.1"));
+        assert!(!is_newer_version("0.4.0", "v0.3.9"));
+        assert!(!is_newer_version("0.3.0", "latest"));
     }
 }

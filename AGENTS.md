@@ -10,7 +10,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
 - **Endpoints:**
-  - `GET /` — Minimal status page.
+  - `GET /` — Status page with built-in Doctor health checklist (`/?check=1` runs live Slack `auth.test` and GitHub release checks on demand).
   - `GET /setup` — Read-only guided setup page with a live 1-click Slack App Manifest deep link derived from the request origin. Never accepts secrets over HTTP.
   - `GET /upgrade` — Mobile-first app upgrade status page showing granted vs. missing bot scopes, App Home / `/events` status, 1-tap Manifest YAML copy + Slack deep links, and (when authenticated via signed Slack link) optional 1-tap Manifest Sync and OAuth reinstall controls.
   - `POST /upgrade/sync-manifest` — CSRF- and admin-session-protected endpoint rotating `SLACK_CONFIG_REFRESH_TOKEN` and calling `apps.manifest.update`.
@@ -21,7 +21,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
   - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it.
   - `POST /api/s/reveal` — Atomically burns and decrypts a web-link secret by `secret_id` (optionally triggers a Slack DM alert if enabled by the sender).
   - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`). Honors per-user `always_open_modal`, default expiry, and default delivery preferences.
-  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `Quick expiry` selector, `⚙️ Settings` stacked preferences modal, and App Home actions).
+  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `Quick expiry` selector, `⚙️ Settings` stacked preferences modal, external API token modals, and App Home actions including `🩺 Run Doctor`).
   - `POST /events` — Slack Events API endpoint (`url_verification` + `app_home_opened` publishing the per-user App Home tab with defaults and revocable active external links).
   - `POST /api/v1/secrets` — Bearer-authenticated REST endpoint to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`). Sender attribution always comes from the token's registered `name` in D1.
   - `DELETE /api/v1/secrets/:id_hash` — Bearer-authenticated endpoint to revoke an unopened secret owned by the calling API token.
@@ -56,7 +56,7 @@ Check whether Rust is needed:
 ./scripts/setup-config.sh
 # Optional flags: --name my-secretmessage --db-name my-secretmessage-db --command /secret
 ```
-This creates (or reuses) the D1 database, writes gitignored `wrangler.local.jsonc` with the real `database_id`, and runs `migrations/0001_init.sql` remotely.
+This creates (or reuses) the D1 database, writes gitignored `wrangler.local.jsonc` with the real `database_id`, and runs all D1 migrations in `migrations/` remotely.
 
 ### Step 3: Auto-Generate and Set `APP_ENCRYPTION_KEY`
 Generate a strong random 256-bit key and pipe it directly to Cloudflare without printing it:
@@ -101,7 +101,10 @@ printf '%s' "$SLACK_BOT_TOKEN" | ./node_modules/.bin/wrangler secret put SLACK_B
 
 *(Never echo these variables back into logs or chat.)*
 
-### Step 7: Verify with `doctor.sh`
+### Step 7: Verify Event Subscriptions (for App Home)
+Because Slack checks `<WORKER_URL>/events` during app creation (before `SLACK_SIGNING_SECRET` is set), ask the human to open **Event Subscriptions** in their Slack App settings, click **Retry**, and click **Save Changes** so App Home events start delivering.
+
+### Step 8: Verify with `doctor.sh`
 ```bash
 ./scripts/doctor.sh <WORKER_URL>
 ```
@@ -109,10 +112,10 @@ If `SLACK_BOT_TOKEN` is still available in the environment, run:
 ```bash
 SLACK_BOT_TOKEN="$SLACK_BOT_TOKEN" ./scripts/doctor.sh <WORKER_URL>
 ```
-That verifies `GET /health` (`d1: "ok"`, `configured: true`), confirms unsigned `POST /slash` returns `401`, validates the bot token via Slack's `auth.test`, and prints the workspace `team_id`.
+That verifies `GET /health` (`d1: "ok"`, `configured: true`, `events_verified: true`), confirms unsigned `POST /slash` returns `401`, validates the bot token via Slack's `auth.test`, and prints the workspace `team_id`. Users can also click **Run Doctor Check** on `<WORKER_URL>/` (or **🩺 Run Doctor** inside Slack **App Home**).
 
-### Step 8: Optionally Pin `ALLOWED_TEAM_ID`
-Offer to add `"ALLOWED_TEAM_ID": "<team_id>"` under `"vars"` in `wrangler.local.jsonc` and redeploy so the Worker rejects webhooks from any other Slack workspace.
+### Step 9: Optionally Pin `ALLOWED_TEAM_ID` & `ADMIN_USER_IDS`
+Offer to add `"ALLOWED_TEAM_ID": "<team_id>"` (and optional `"ADMIN_USER_IDS": "<user_id>"`) under `"vars"` in `wrangler.local.jsonc` and redeploy so the Worker rejects webhooks from any other Slack workspace and restricts token/upgrade management to configured admins.
 
 ---
 

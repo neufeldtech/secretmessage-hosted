@@ -13,6 +13,8 @@ const AUTH_TEST_URL: &str = "https://slack.com/api/auth.test";
 const OAUTH_V2_ACCESS_URL: &str = "https://slack.com/api/oauth.v2.access";
 const TOOLING_TOKENS_ROTATE_URL: &str = "https://slack.com/api/tooling.tokens.rotate";
 const APPS_MANIFEST_UPDATE_URL: &str = "https://slack.com/api/apps.manifest.update";
+const GITHUB_LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/neufeldtech/secretmessage-hosted/releases/latest";
 
 #[derive(Debug, Clone)]
 pub struct SlackApiError {
@@ -594,4 +596,29 @@ pub async fn post_chat_message(
         .unwrap_or_default()
         .to_string();
     Ok((channel, ts))
+}
+
+/// Fetches the latest published GitHub Release tag (`vX.Y.Z`) on demand for Doctor checks.
+pub async fn fetch_latest_github_release_tag(version: &str) -> Option<String> {
+    let headers = Headers::new();
+    let _ = headers.set("User-Agent", &format!("secretmessage-hosted/{version}"));
+    let _ = headers.set("Accept", "application/vnd.github+json");
+
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get).with_headers(headers);
+
+    let req = Request::new_with_init(GITHUB_LATEST_RELEASE_URL, &init).ok()?;
+    let mut resp = Fetch::Request(req).send().await.ok()?;
+    let status = resp.status_code();
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    let parsed: Value = serde_json::from_str(&text).ok()?;
+    parsed
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }

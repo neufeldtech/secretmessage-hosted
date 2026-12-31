@@ -14,12 +14,12 @@ use crate::db::{
 };
 use crate::html::{
     render_home_page, render_oauth_result_page, render_setup_page, render_upgrade_page,
-    render_web_reveal_page, UpgradePageModel,
+    render_web_reveal_page, HomePageModel, UpgradePageModel,
 };
 use crate::slack_http::{
-    auth_test, exchange_oauth_v2_code, lookup_user_by_email, open_dm_channel, open_modal,
-    post_chat_message, post_response_url, publish_home_view, push_modal, rotate_config_token,
-    update_app_manifest, update_modal, SlackApiError,
+    auth_test, exchange_oauth_v2_code, fetch_latest_github_release_tag, lookup_user_by_email,
+    open_dm_channel, open_modal, post_chat_message, post_response_url, publish_home_view,
+    push_modal, rotate_config_token, update_app_manifest, update_modal, SlackApiError,
 };
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
@@ -39,26 +39,27 @@ use secretmessage_core::{
     build_web_opened_notification, decrypt_token_v1, decrypt_v1, default_expiry, encode_api_token,
     encode_api_token_id, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
     expiry_preset_secs, extract_bearer_token, extract_cookie, extract_interaction_payload,
-    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_admin_user, is_same_origin_post,
-    is_valid_api_token_id, is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id,
-    modal_expiry_after, normalize_expiry_preset, normalize_scopes_csv, parse_form_param,
-    parse_scopes_csv, parse_slack_event, parse_slash_command, render_slack_manifest_json,
-    sign_oauth_state, sign_upgrade_token, validate_api_token_name, validate_create_secret_request,
-    validate_expiry_timestamp, validate_label, validate_response_url, verify_oauth_state,
-    verify_slack_signature, verify_upgrade_token, AppHomeApiTokens, CreateSecretRequest,
-    DeliveryTarget, InteractionPayload, ModalMetadata, PreferencesModalMetadata,
-    SlackEventEnvelope, UpgradeNotice, UserPreferences, ACTION_DELETE_EPHEMERAL,
-    ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H, ACTION_EXPIRY_PRESET_7D,
-    ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY,
-    ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET,
-    ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_TOKENS_MODAL,
-    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
-    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
-    API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_ID_RANDOM_LEN, API_TOKEN_NAME_ACTION_ID,
-    API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN, CREATE_API_TOKEN_MODAL_CALLBACK_ID,
-    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS, MODAL_CALLBACK_ID, NONCE_LEN,
-    OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID, SECRET_ID_RANDOM_LEN,
-    TOKEN_PURPOSE_SLACK_BOT, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
+    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_admin_user, is_newer_version,
+    is_same_origin_post, is_valid_api_token_id, is_valid_id_hash, is_valid_secret_id,
+    is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset, normalize_scopes_csv,
+    parse_form_param, parse_scopes_csv, parse_slack_event, parse_slash_command,
+    render_slack_manifest_json, sign_oauth_state, sign_upgrade_token, validate_api_token_name,
+    validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_token,
+    AppHomeApiTokens, AppHomeDoctorSummary, CreateSecretRequest, DeliveryTarget,
+    InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice,
+    UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
+    ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
+    ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN,
+    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
+    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES,
+    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_ID_RANDOM_LEN,
+    API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN,
+    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS,
+    MODAL_CALLBACK_ID, NONCE_LEN, OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID,
+    REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT,
+    TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
 };
 use serde_json::{json, Value};
 use worker::{Context, D1Database, Env, Method, Request, Response, Result};
@@ -139,16 +140,40 @@ async fn probe_db_and_app_state(db: Option<&D1Database>) -> (bool, AppState) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct HomeDoctorFlags {
+    team_pinned: bool,
+    admin_restricted: bool,
+    oauth_configured: bool,
+    manifest_sync_configured: bool,
+    token_source: Option<&'static str>,
+}
+
+fn build_home_doctor_flags(
+    env: &Env,
+    state: &AppState,
+    token_source: Option<&'static str>,
+) -> HomeDoctorFlags {
+    HomeDoctorFlags {
+        team_pinned: allowed_team_id(env).is_some(),
+        admin_restricted: admin_user_ids_raw(env).is_some(),
+        oauth_configured: oauth_configured(env),
+        manifest_sync_configured: state.config_refresh_token_enc.is_some()
+            || slack_config_refresh_token_secret(env).is_some(),
+        token_source,
+    }
+}
+
 async fn resolve_bot_context(
     env: &Env,
     db: Option<&D1Database>,
     encryption_key: &str,
-) -> std::result::Result<(String, AppState), Vec<&'static str>> {
+) -> std::result::Result<(String, TokenSource, AppState), Vec<&'static str>> {
     let app_state = load_app_state_safe(db).await;
-    let Some((bot_token, _)) = resolve_bot_token(env, encryption_key, &app_state) else {
+    let Some((bot_token, token_source)) = resolve_bot_token(env, encryption_key, &app_state) else {
         return Err(vec!["SLACK_BOT_TOKEN"]);
     };
-    Ok((bot_token, app_state))
+    Ok((bot_token, token_source, app_state))
 }
 
 fn is_token_disconnected_error(code: &str) -> bool {
@@ -504,6 +529,9 @@ struct HomeRefreshOptions<'a> {
     command: &'a str,
     is_admin: bool,
     admin_restricted: bool,
+    doctor_flags: HomeDoctorFlags,
+    live_auth_ok: Option<bool>,
+    latest_release: Option<&'a str>,
     status_banner: Option<&'a str>,
     upgrade_notice: Option<&'a UpgradeNotice>,
 }
@@ -511,16 +539,99 @@ struct HomeRefreshOptions<'a> {
 async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
     let origin = request_origin(req);
     let command = slack_command(env);
+    let live_check = query_param(req, "check").as_deref() == Some("1");
     let db_opt = env.d1("DB").ok();
-    let (d1_ok, state) = probe_db_and_app_state(db_opt.as_ref()).await;
-    let status = config_status_with_d1_token(env, state.bot_token_enc.is_some());
-    html_page(render_home_page(
-        &origin,
-        &command,
-        &status,
+    let (d1_ok, mut state) = probe_db_and_app_state(db_opt.as_ref()).await;
+    let resolved_token = load_base_secrets(env)
+        .ok()
+        .and_then(|(_, key)| resolve_bot_token(env, &key, &state));
+
+    let mut live_auth_ok = None;
+    let mut latest_release: Option<String> = None;
+    if live_check {
+        if let Some((ref tok, _)) = resolved_token {
+            match auth_test(tok).await {
+                Ok(res) => {
+                    live_auth_ok = Some(true);
+                    if let Some(db) = db_opt.as_ref() {
+                        let now = now_unix_secs();
+                        maybe_sync_app_telemetry(
+                            db,
+                            &state,
+                            None,
+                            Some(&res.team_id),
+                            res.oauth_scopes.as_deref(),
+                            None,
+                            None,
+                            now,
+                        )
+                        .await;
+                    }
+                    if let Some(s) = res.oauth_scopes {
+                        state.granted_scopes = Some(normalize_scopes_csv(&s));
+                    }
+                    if state.team_id.is_none() && !res.team_id.is_empty() {
+                        state.team_id = Some(res.team_id);
+                    }
+                }
+                Err(err) => {
+                    live_auth_ok = Some(false);
+                    if let Some(db) = db_opt.as_ref() {
+                        let now = now_unix_secs();
+                        maybe_sync_app_telemetry(
+                            db,
+                            &state,
+                            None,
+                            None,
+                            err.oauth_scopes.as_deref(),
+                            None,
+                            None,
+                            now,
+                        )
+                        .await;
+                    }
+                    if let Some(s) = err.oauth_scopes {
+                        state.granted_scopes = Some(normalize_scopes_csv(&s));
+                    }
+                }
+            }
+        }
+        latest_release = fetch_latest_github_release_tag(APP_VERSION).await;
+    }
+
+    let has_d1_token = resolved_token
+        .as_ref()
+        .map(|(_, src)| *src == TokenSource::OAuthD1)
+        .unwrap_or_else(|| state.bot_token_enc.is_some());
+    let status = config_status_with_d1_token(env, has_d1_token);
+    let evaluation = evaluate_upgrade(state.granted_scopes.as_deref(), state.home_tab_enabled);
+    let manifest_sync_configured = state.config_refresh_token_enc.is_some()
+        || slack_config_refresh_token_secret(env).is_some();
+    let update_available = latest_release
+        .as_deref()
+        .map(|latest| is_newer_version(APP_VERSION, latest))
+        .unwrap_or(false);
+
+    let model = HomePageModel {
+        origin: &origin,
+        command: &command,
+        version: APP_VERSION,
+        status: &status,
         d1_ok,
-        APP_VERSION,
-    ))
+        evaluation: &evaluation,
+        home_tab_enabled: state.home_tab_enabled,
+        events_verified: state.events_verified_at.is_some(),
+        token_source: resolved_token.map(|(_, src)| src.as_str()),
+        team_pinned: allowed_team_id(env).is_some(),
+        admin_restricted: admin_user_ids_raw(env).is_some(),
+        oauth_configured: oauth_configured(env),
+        manifest_sync_configured,
+        live_checked: live_check,
+        live_auth_ok,
+        latest_release: latest_release.as_deref(),
+        update_available,
+    };
+    no_store_html_page(render_home_page(&model), None, &[])
 }
 
 async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
@@ -1169,6 +1280,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         let team_id = oauth_res.team_id;
         let command = slack_command(env);
         let admin_csv = admin_user_ids_raw(env);
+        let doctor_flags = build_home_doctor_flags(env, &updated_state, Some("oauth_d1"));
         let origin_bg = origin.clone();
         let key_bg = encryption_key;
         ctx.wait_until(async move {
@@ -1200,6 +1312,9 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
                     command: &command,
                     is_admin,
                     admin_restricted,
+                    doctor_flags,
+                    live_auth_ok: None,
+                    latest_release: None,
                     status_banner: Some(
                         ":white_check_mark: App reinstalled with updated permissions.",
                     ),
@@ -1276,10 +1391,41 @@ async fn refresh_app_home(
     } else {
         None
     };
+    let doctor_summary = if opts.is_admin {
+        let eval = evaluate_upgrade(state.granted_scopes.as_deref(), state.home_tab_enabled);
+        let scopes_required = REQUIRED_BOT_SCOPES.len();
+        let scopes_granted = if eval.scopes_known {
+            scopes_required.saturating_sub(eval.missing_scopes.len())
+        } else {
+            0
+        };
+        let update_available = opts
+            .latest_release
+            .map(|latest| is_newer_version(APP_VERSION, latest))
+            .unwrap_or(false);
+        Some(AppHomeDoctorSummary {
+            scopes_granted,
+            scopes_required,
+            missing_scopes: eval.missing_scopes,
+            events_verified: state.events_verified_at.is_some(),
+            home_tab_enabled: state.home_tab_enabled,
+            token_source: opts.doctor_flags.token_source,
+            team_pinned: opts.doctor_flags.team_pinned,
+            admin_restricted: opts.doctor_flags.admin_restricted,
+            oauth_configured: opts.doctor_flags.oauth_configured,
+            manifest_sync_configured: opts.doctor_flags.manifest_sync_configured,
+            live_auth_ok: opts.live_auth_ok,
+            latest_release: opts.latest_release.map(ToOwned::to_owned),
+            update_available,
+        })
+    } else {
+        None
+    };
     let view = build_app_home_view(
         &prefs,
         &active_links,
         api_tokens_opt,
+        doctor_summary.as_ref(),
         opts.command,
         opts.status_banner,
         opts.upgrade_notice,
@@ -1384,7 +1530,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                 log_warn("events_team_denied", json!({ "team_id": team_id }));
                 return Response::error("Forbidden", 403);
             }
-            let (bot_token, app_state) =
+            let (bot_token, token_source, app_state) =
                 match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
                     Ok(ctx_vals) => ctx_vals,
                     Err(missing) => {
@@ -1398,6 +1544,8 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                         );
                     }
                 };
+            let doctor_flags =
+                build_home_doctor_flags(env, &app_state, Some(token_source.as_str()));
             let origin = request_origin(req);
             let command = slack_command(env);
             let admin_csv = admin_user_ids_raw(env);
@@ -1449,6 +1597,9 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                                     command: &command,
                                     is_admin,
                                     admin_restricted,
+                                    doctor_flags,
+                                    live_auth_ok: None,
+                                    latest_release: None,
                                     status_banner: None,
                                     upgrade_notice: notice.as_ref(),
                                 },
@@ -1515,7 +1666,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     }
 
     let db_opt = env.d1("DB").ok();
-    let (bot_token, app_state) =
+    let (bot_token, token_source, app_state) =
         match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
             Ok(ctx_vals) => ctx_vals,
             Err(missing) => {
@@ -1529,6 +1680,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                 );
             }
         };
+    let doctor_flags = build_home_doctor_flags(env, &app_state, Some(token_source.as_str()));
 
     let prefs = match db_opt.as_ref() {
         Some(db) => match get_user_preferences(db, &cmd.user_id).await {
@@ -1679,6 +1831,9 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                         command: &expected_command,
                         is_admin,
                         admin_restricted,
+                        doctor_flags,
+                        live_auth_ok: None,
+                        latest_release: None,
                         status_banner: None,
                         upgrade_notice: upgrade_notice.as_ref(),
                     },
@@ -1741,6 +1896,9 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                                 command: &expected_command,
                                 is_admin,
                                 admin_restricted,
+                                doctor_flags,
+                                live_auth_ok: None,
+                                latest_release: None,
                                 status_banner: None,
                                 upgrade_notice: upgrade_notice.as_ref(),
                             },
@@ -1916,9 +2074,11 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 let created_view =
                     build_api_token_created_modal(&token_id, &name, &raw_token, &endpoint);
 
-                if let Ok((bot_token, state)) =
+                if let Ok((bot_token, token_source, state)) =
                     resolve_bot_context(env, Some(&db), &encryption_key).await
                 {
+                    let doctor_flags =
+                        build_home_doctor_flags(env, &state, Some(token_source.as_str()));
                     let upgrade_notice = build_upgrade_notice_for_user(
                         env,
                         &origin,
@@ -1953,6 +2113,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                                 command: &command,
                                 is_admin,
                                 admin_restricted,
+                                doctor_flags,
+                                live_auth_ok: None,
+                                latest_release: None,
                                 status_banner: Some(":key: API token created."),
                                 upgrade_notice: upgrade_notice.as_ref(),
                             },
@@ -1964,7 +2127,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 return Response::from_json(&build_modal_view_update_response(created_view));
             }
 
-            let (bot_token, app_state) =
+            let (bot_token, token_source, app_state) =
                 match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
                     Ok(ctx_vals) => ctx_vals,
                     Err(missing) => {
@@ -1978,6 +2141,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         );
                     }
                 };
+            let doctor_flags =
+                build_home_doctor_flags(env, &app_state, Some(token_source.as_str()));
             let upgrade_notice = build_upgrade_notice_for_user(
                 env,
                 &origin,
@@ -2085,6 +2250,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             command: &command,
                             is_admin,
                             admin_restricted,
+                            doctor_flags,
+                            live_auth_ok: None,
+                            latest_release: None,
                             status_banner: Some(":white_check_mark: Preferences saved."),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2264,6 +2432,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             command: &command,
                             is_admin,
                             admin_restricted,
+                            doctor_flags,
+                            live_auth_ok: None,
+                            latest_release: None,
                             status_banner: None,
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2454,7 +2625,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             let is_admin = is_admin_user(admin_csv.as_deref(), &user.id);
-            let (bot_token, app_state) =
+            let (bot_token, token_source, app_state) =
                 match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
                     Ok(ctx_vals) => ctx_vals,
                     Err(missing) => {
@@ -2468,6 +2639,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         );
                     }
                 };
+            let doctor_flags =
+                build_home_doctor_flags(env, &app_state, Some(token_source.as_str()));
             let upgrade_notice = build_upgrade_notice_for_user(
                 env,
                 &origin,
@@ -2626,6 +2799,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             command: &command,
                             is_admin,
                             admin_restricted,
+                            doctor_flags,
+                            live_auth_ok: None,
+                            latest_release: None,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2726,6 +2902,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             command: &command,
                             is_admin,
                             admin_restricted,
+                            doctor_flags,
+                            live_auth_ok: None,
+                            latest_release: None,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2800,7 +2979,100 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             command: &command,
                             is_admin,
                             admin_restricted,
+                            doctor_flags,
+                            live_auth_ok: None,
+                            latest_release: None,
                             status_banner: Some(":white_check_mark: Preferences saved."),
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
+                    )
+                    .await;
+                });
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_HOME_RUN_DOCTOR {
+                if !is_admin {
+                    return Response::empty();
+                }
+                let Some(db) = db_opt else {
+                    log_error("home_doctor_db_binding_missing", json!({}));
+                    return Response::empty();
+                };
+                let mut state = app_state;
+                let command = slack_command(env);
+                let user_id = user.id;
+                let team_id = team.id;
+                ctx.wait_until(async move {
+                    let live_auth_ok = match auth_test(&bot_token).await {
+                        Ok(res) => {
+                            maybe_sync_app_telemetry(
+                                &db,
+                                &state,
+                                api_app_id.as_deref(),
+                                Some(&res.team_id),
+                                res.oauth_scopes.as_deref(),
+                                None,
+                                None,
+                                now,
+                            )
+                            .await;
+                            if let Some(s) = res.oauth_scopes {
+                                state.granted_scopes = Some(normalize_scopes_csv(&s));
+                            }
+                            if state.team_id.is_none() && !res.team_id.is_empty() {
+                                state.team_id = Some(res.team_id);
+                            }
+                            Some(true)
+                        }
+                        Err(err) => {
+                            maybe_sync_app_telemetry(
+                                &db,
+                                &state,
+                                api_app_id.as_deref(),
+                                Some(&team_id),
+                                err.oauth_scopes.as_deref(),
+                                None,
+                                None,
+                                now,
+                            )
+                            .await;
+                            if let Some(s) = err.oauth_scopes {
+                                state.granted_scopes = Some(normalize_scopes_csv(&s));
+                            }
+                            Some(false)
+                        }
+                    };
+                    let latest_release = fetch_latest_github_release_tag(APP_VERSION).await;
+                    let update_available = latest_release
+                        .as_deref()
+                        .map(|latest| is_newer_version(APP_VERSION, latest))
+                        .unwrap_or(false);
+                    let eval =
+                        evaluate_upgrade(state.granted_scopes.as_deref(), state.home_tab_enabled);
+                    let all_ok = live_auth_ok == Some(true)
+                        && !eval.needs_upgrade()
+                        && state.events_verified_at.is_some()
+                        && !update_available;
+                    let banner = if all_ok {
+                        ":white_check_mark: Doctor check passed."
+                    } else {
+                        ":warning: Doctor check finished — review items under App health below."
+                    };
+                    refresh_app_home(
+                        &db,
+                        &state,
+                        &bot_token,
+                        &user_id,
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            doctor_flags,
+                            live_auth_ok,
+                            latest_release: latest_release.as_deref(),
+                            status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
                     )
@@ -2860,6 +3132,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             command: &command,
                             is_admin,
                             admin_restricted,
+                            doctor_flags,
+                            live_auth_ok: None,
+                            latest_release: None,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -3182,7 +3457,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         );
     }
 
-    let (bot_token, _) = match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+    let (bot_token, _, _) = match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
         Ok(ctx_vals) => ctx_vals,
         Err(missing) => {
             log_warn("api_unconfigured", json!({ "missing": missing }));
@@ -3504,7 +3779,9 @@ async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -
 
     if row.notify_on_open != 0 {
         if let Some(uid) = row.created_by_user_id.filter(|s| !s.is_empty()) {
-            if let Ok((bot_token, _)) = resolve_bot_context(env, Some(&db), &encryption_key).await {
+            if let Ok((bot_token, _, _)) =
+                resolve_bot_context(env, Some(&db), &encryption_key).await
+            {
                 let notif_label = row.label.clone();
                 ctx.wait_until(async move {
                     match open_dm_channel(&bot_token, &uid).await {

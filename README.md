@@ -34,7 +34,8 @@ steps when my Worker /setup URL is ready, then verify with scripts/doctor.sh.
    npx wrangler secret put SLACK_SIGNING_SECRET
    npx wrangler secret put SLACK_BOT_TOKEN
    ```
-5. Verify everything:
+   Then open **Event Subscriptions** in your Slack App settings, click **Retry**, and click **Save Changes** so App Home events verify against your new `SLACK_SIGNING_SECRET`.
+5. Verify everything (or click **Run Doctor Check** on `https://<your-worker>.workers.dev/` or inside Slack **App Home**):
    ```bash
    ./scripts/doctor.sh https://<your-worker>.workers.dev
    ```
@@ -79,7 +80,7 @@ Switching between prebuilt releases and custom source builds at any time keeps t
 - **Zero-secret logging:** Plaintext, `secret_id`, signing secrets, bot tokens, peppers, and raw webhook payloads are never logged.
 - **SSRF & replay protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window. Outbound `response_url` posts strictly require `https://hooks.slack.com/`.
 - **Minimal single-workspace scopes:** `commands` for slash/modal flows plus `chat:write`, `im:write`, `users:read`, and `users:read.email` for REST API delivery and link-open DM alerts. No `teams` table and zero Slack tokens in D1 by default (optional single-workspace OAuth v2 & Manifest API auto-sync encrypt operational tokens with domain-separated AES-256-GCM `t1:...` in `app_state`).
-- **Mobile upgrade & reinstall helper (`/upgrade`):** Passively detects missing bot scopes (via Slack's `x-oauth-scopes` response header), revoked tokens, and disabled App Home tabs, surfacing a non-blocking **Update App** banner inside `/secret`, **Personal Settings**, and App Home (optionally restricted to `ADMIN_USER_IDS`). Works immediately with 1-tap **Copy Latest Manifest YAML** + direct links to Slack settings; optionally add `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and `SLACK_CONFIG_REFRESH_TOKEN` for 1-tap Manifest API auto-sync and phone-only single-workspace OAuth reinstalls (`/oauth/install` → `/oauth/callback`, strictly pinned to your workspace and app ID).
+- **Mobile upgrade & reinstall helper (`/upgrade`) & built-in Doctor (`/` + App Home):** Visit `/` (or click **Run Doctor Check** / **🩺 Run Doctor** inside Slack App Home) for a live checklist covering D1, secrets, scopes, `/events` verification, `ALLOWED_TEAM_ID` / `ADMIN_USER_IDS` hardening, Slack `auth.test`, and GitHub release updates. Passively detects missing bot scopes (via Slack's `x-oauth-scopes` response header), revoked tokens, and disabled App Home tabs, surfacing a non-blocking **Update App** banner inside `/secret`, **Personal Settings**, and App Home (optionally restricted to `ADMIN_USER_IDS`). Works immediately with 1-tap **Copy Latest Manifest YAML** + direct links to Slack settings; optionally add `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and `SLACK_CONFIG_REFRESH_TOKEN` for 1-tap Manifest API auto-sync and phone-only single-workspace OAuth reinstalls (`/oauth/install` → `/oauth/callback`, strictly pinned to your workspace and app ID).
 - **Per-vendor REST API:** Manage independently revocable API tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) — either directly in Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, optionally restricted via `ADMIN_USER_IDS`, showing the raw `sm_...` token once in an ephemeral modal) or via the CLI (`./scripts/api-token.sh`). Delivered Slack envelopes display the token's registered `name` (non-spoofable attribution), and `DELETE /api/v1/secrets/:id_hash` only allows the owning token to revoke an unopened secret.
   ```bash
   ./scripts/api-token.sh create --name "GitHub Actions"
