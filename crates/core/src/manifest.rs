@@ -28,7 +28,7 @@ features:
     - command: {cmd}
       url: {origin}/slash
       description: Send a one-time self-destructing secret message
-      usage_hint: "[message text, or leave blank to open modal]"
+      usage_hint: "[optional secret text]"
       should_escape: false
 oauth_config:
   scopes:

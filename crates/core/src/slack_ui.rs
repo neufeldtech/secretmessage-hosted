@@ -1,8 +1,7 @@
 use crate::api::MAX_API_LABEL_CHARS;
-use crate::crypto::MAX_SECRET_CHARS;
 use crate::slack_models::{
-    ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    MODAL_CALLBACK_ID,
+    ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
+    ACTION_EXPIRY_PRESET_7D, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -14,6 +13,7 @@ pub const DELIVERY_MODE_BLOCK_ID: &str = "delivery_mode_block";
 pub const DELIVERY_MODE_ACTION_ID: &str = "delivery_mode_input";
 pub const EXPIRY_DATETIME_BLOCK_ID: &str = "expiry_datetime_block";
 pub const EXPIRY_DATETIME_ACTION_ID: &str = "expiry_datetime_input";
+pub const EXPIRY_PRESETS_BLOCK_ID: &str = "expiry_presets_block";
 
 pub const DELIVERY_SLACK: &str = "slack";
 pub const DELIVERY_WEB_NOTIFY: &str = "web_notify";
@@ -28,12 +28,55 @@ pub const MAX_MODAL_INPUT_CHARS: usize = 3_000;
 const ACCENT_COLOR: &str = "#F38020";
 const ERROR_COLOR: &str = "#E01E5A";
 
-/// Builds the Block Kit modal opened when `/secret` is invoked without inline text.
-pub fn build_create_secret_modal(response_url: &str, initial_expiry_unix: i64) -> Value {
+/// Returns a revisioned `block_id` for the modal `datetimepicker` so `views.update`
+/// refreshes `initial_date_time` instead of reusing Slack's cached client value.
+pub fn expiry_datetime_block_id(expiry_rev: u32) -> String {
+    format!("{EXPIRY_DATETIME_BLOCK_ID}_{expiry_rev}")
+}
+
+fn preset_button(label: &str, action_id: &str, value: &str, is_active: bool) -> Value {
+    let mut btn = json!({
+        "type": "button",
+        "action_id": action_id,
+        "text": {
+            "type": "plain_text",
+            "text": label
+        },
+        "value": value
+    });
+    if is_active {
+        btn["style"] = Value::String("primary".to_string());
+    }
+    btn
+}
+
+/// Builds the Block Kit modal opened by `/secret` (pre-filling any trailing command text).
+pub fn build_create_secret_modal(
+    response_url: &str,
+    initial_expiry_unix: i64,
+    initial_text: Option<&str>,
+    active_preset: Option<&str>,
+    expiry_rev: u32,
+) -> Value {
     let private_metadata = serde_json::to_string(&ModalMetadata {
         response_url: response_url.to_string(),
+        expiry_rev,
     })
     .unwrap_or_default();
+
+    let mut secret_element = json!({
+        "type": "plain_text_input",
+        "action_id": SECRET_TEXT_ACTION_ID,
+        "multiline": true,
+        "max_length": MAX_MODAL_INPUT_CHARS,
+        "placeholder": {
+            "type": "plain_text",
+            "text": "Enter your secret..."
+        }
+    });
+    if let Some(text) = initial_text.filter(|s| !s.is_empty()) {
+        secret_element["initial_value"] = Value::String(text.to_string());
+    }
 
     json!({
         "type": "modal",
@@ -61,18 +104,9 @@ pub fn build_create_secret_modal(response_url: &str, initial_expiry_unix: i64) -
                 },
                 "hint": {
                     "type": "plain_text",
-                    "text": format!("Max {} characters (up to {} via inline command). Deleted immediately after being read once.", MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS)
+                    "text": "Max 3,000 characters. Deleted immediately after being read once."
                 },
-                "element": {
-                    "type": "plain_text_input",
-                    "action_id": SECRET_TEXT_ACTION_ID,
-                    "multiline": true,
-                    "max_length": MAX_MODAL_INPUT_CHARS,
-                    "placeholder": {
-                        "type": "plain_text",
-                        "text": "Enter your secret..."
-                    }
-                }
+                "element": secret_element
             },
             {
                 "type": "input",
@@ -141,7 +175,7 @@ pub fn build_create_secret_modal(response_url: &str, initial_expiry_unix: i64) -
             },
             {
                 "type": "input",
-                "block_id": EXPIRY_DATETIME_BLOCK_ID,
+                "block_id": expiry_datetime_block_id(expiry_rev),
                 "optional": false,
                 "label": {
                     "type": "plain_text",
@@ -156,6 +190,15 @@ pub fn build_create_secret_modal(response_url: &str, initial_expiry_unix: i64) -
                     "action_id": EXPIRY_DATETIME_ACTION_ID,
                     "initial_date_time": initial_expiry_unix
                 }
+            },
+            {
+                "type": "actions",
+                "block_id": EXPIRY_PRESETS_BLOCK_ID,
+                "elements": [
+                    preset_button("4h", ACTION_EXPIRY_PRESET_4H, "4h", active_preset == Some("4h")),
+                    preset_button("1d", ACTION_EXPIRY_PRESET_1D, "1d", active_preset == Some("1d")),
+                    preset_button("7d", ACTION_EXPIRY_PRESET_7D, "7d", active_preset == Some("7d"))
+                ]
             }
         ]
     })
@@ -571,6 +614,7 @@ pub fn chunk_secret_text(input: &str, max_chars: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::MAX_SECRET_CHARS;
 
     #[test]
     fn chunks_10k_ascii_and_unicode_without_loss() {
@@ -636,16 +680,24 @@ mod tests {
 
     #[test]
     fn modal_sets_max_length_and_metadata() {
-        let modal = build_create_secret_modal("https://hooks.slack.com/commands/1", 1_799_282_640);
+        let modal = build_create_secret_modal(
+            "https://hooks.slack.com/commands/1",
+            1_799_282_640,
+            Some("prefilled"),
+            Some("7d"),
+            0,
+        );
         assert_eq!(modal["callback_id"], MODAL_CALLBACK_ID);
         let max_len = modal["blocks"][0]["element"]["max_length"]
             .as_u64()
             .unwrap();
         assert_eq!(max_len, MAX_MODAL_INPUT_CHARS as u64);
         assert!(max_len <= 3_000);
+        assert_eq!(modal["blocks"][0]["element"]["initial_value"], "prefilled");
         assert_eq!(modal["blocks"][1]["block_id"], SECRET_LABEL_BLOCK_ID);
         assert_eq!(modal["blocks"][2]["block_id"], DELIVERY_MODE_BLOCK_ID);
         assert_eq!(modal["blocks"][2]["element"]["type"], "static_select");
+        assert_eq!(modal["blocks"][3]["block_id"], "expiry_datetime_block_0");
         assert_eq!(modal["blocks"][3]["element"]["type"], "datetimepicker");
         assert_eq!(
             modal["blocks"][3]["element"]["initial_date_time"],
@@ -653,9 +705,30 @@ mod tests {
         );
         let label = modal["blocks"][3]["label"]["text"].as_str().unwrap();
         assert!(!label.contains("UTC"));
+        assert_eq!(modal["blocks"][4]["block_id"], EXPIRY_PRESETS_BLOCK_ID);
+        let presets = modal["blocks"][4]["elements"].as_array().unwrap();
+        assert_eq!(presets.len(), 3);
+        assert!(presets[0].get("style").is_none());
+        assert!(presets[1].get("style").is_none());
+        assert_eq!(presets[2]["style"], "primary");
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
+        assert_eq!(meta.expiry_rev, 0);
+
+        let updated = build_create_secret_modal(
+            "https://hooks.slack.com/commands/1",
+            1_799_000_000,
+            None,
+            Some("4h"),
+            2,
+        );
+        assert!(updated["blocks"][0]["element"]
+            .get("initial_value")
+            .is_none());
+        assert_eq!(updated["blocks"][3]["block_id"], "expiry_datetime_block_2");
+        assert_eq!(updated["blocks"][4]["elements"][0]["style"], "primary");
+        assert!(updated["blocks"][4]["elements"][2].get("style").is_none());
     }
 
     #[test]

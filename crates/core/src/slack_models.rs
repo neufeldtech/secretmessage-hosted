@@ -7,6 +7,9 @@ use url::Url;
 pub const ACTION_READ_SECRET: &str = "read_secret";
 pub const ACTION_DELETE_EPHEMERAL: &str = "delete_ephemeral";
 pub const ACTION_REVOKE_SECRET: &str = "revoke_secret";
+pub const ACTION_EXPIRY_PRESET_4H: &str = "expiry_preset_4h";
+pub const ACTION_EXPIRY_PRESET_1D: &str = "expiry_preset_1d";
+pub const ACTION_EXPIRY_PRESET_7D: &str = "expiry_preset_7d";
 pub const MODAL_CALLBACK_ID: &str = "create_secret_modal";
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -66,6 +69,10 @@ pub struct BlockAction {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ViewPayload {
     #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub hash: Option<String>,
+    #[serde(default)]
     pub callback_id: String,
     #[serde(default)]
     pub private_metadata: String,
@@ -113,11 +120,36 @@ impl ViewPayload {
             .as_str()
             .map(ToOwned::to_owned)
     }
+
+    /// Finds a `datetimepicker` value inside a dynamically suffixed block ID (e.g. `expiry_datetime_block_2`).
+    pub fn find_selected_date_time_by_prefix(
+        &self,
+        block_prefix: &str,
+        action_id: &str,
+    ) -> Option<(String, i64)> {
+        let values = &self.state.as_ref()?.values;
+        for (block_id, actions) in values {
+            if !block_id.starts_with(block_prefix) {
+                continue;
+            }
+            if let Some(val) = actions
+                .get(action_id)
+                .and_then(|a| a.get("selected_date_time"))
+            {
+                if let Some(ts) = val.as_i64().or_else(|| val.as_f64().map(|f| f as i64)) {
+                    return Some((block_id.clone(), ts));
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModalMetadata {
     pub response_url: String,
+    #[serde(default)]
+    pub expiry_rev: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -129,6 +161,8 @@ pub enum InteractionPayload {
         user: SlackUser,
         #[serde(default)]
         response_url: Option<String>,
+        #[serde(default)]
+        view: Option<ViewPayload>,
         #[serde(default)]
         actions: Vec<BlockAction>,
     },
@@ -243,6 +277,7 @@ mod tests {
                 user,
                 response_url,
                 actions,
+                ..
             } => {
                 assert_eq!(team.id, "T123");
                 assert_eq!(user.display_name(), "alice");
@@ -349,5 +384,67 @@ mod tests {
         assert!(validate_response_url("https://evil.example.com/commands").is_err());
         assert!(validate_response_url("https://hooks.slack.com.evil.com/commands").is_err());
         assert!(validate_response_url("https://user:pass@hooks.slack.com/commands").is_err());
+    }
+
+    #[test]
+    fn parses_modal_block_actions_metadata_and_prefixed_datetime() {
+        let legacy: ModalMetadata =
+            serde_json::from_str("{\"response_url\":\"https://hooks.slack.com/commands/1\"}")
+                .unwrap();
+        assert_eq!(legacy.expiry_rev, 0);
+
+        let rev: ModalMetadata = serde_json::from_str(
+            "{\"response_url\":\"https://hooks.slack.com/commands/1\",\"expiry_rev\":3}",
+        )
+        .unwrap();
+        assert_eq!(rev.expiry_rev, 3);
+
+        let payload = serde_json::json!({
+            "type": "block_actions",
+            "team": { "id": "T123" },
+            "user": { "id": "U456", "username": "alice" },
+            "view": {
+                "id": "V123",
+                "hash": "hash_abc",
+                "callback_id": MODAL_CALLBACK_ID,
+                "private_metadata": "{\"response_url\":\"https://hooks.slack.com/commands/1\",\"expiry_rev\":2}",
+                "state": {
+                    "values": {
+                        "expiry_datetime_block_2": {
+                            "expiry_datetime_input": { "type": "datetimepicker", "selected_date_time": 1_800_000_000 }
+                        }
+                    }
+                }
+            },
+            "actions": [{
+                "action_id": ACTION_EXPIRY_PRESET_4H,
+                "value": "4h"
+            }]
+        });
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &payload.to_string())
+            .finish();
+        match extract_interaction_payload(&form).unwrap() {
+            InteractionPayload::BlockActions {
+                response_url,
+                view,
+                actions,
+                ..
+            } => {
+                assert!(response_url.is_none());
+                let v = view.unwrap();
+                assert_eq!(v.id.as_deref(), Some("V123"));
+                assert_eq!(v.hash.as_deref(), Some("hash_abc"));
+                assert_eq!(
+                    v.find_selected_date_time_by_prefix(
+                        "expiry_datetime_block",
+                        "expiry_datetime_input"
+                    ),
+                    Some(("expiry_datetime_block_2".to_string(), 1_800_000_000))
+                );
+                assert_eq!(actions[0].action_id, ACTION_EXPIRY_PRESET_4H);
+            }
+            _ => panic!("expected BlockActions"),
+        }
     }
 }

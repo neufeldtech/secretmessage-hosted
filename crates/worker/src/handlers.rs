@@ -10,7 +10,7 @@ use crate::db::{
 use crate::html::{render_home_page, render_setup_page, render_web_reveal_page};
 use crate::slack_http::{
     lookup_user_by_email, open_dm_channel, open_modal, post_chat_message, post_response_url,
-    SlackApiError,
+    update_modal, SlackApiError,
 };
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
@@ -24,11 +24,13 @@ use secretmessage_core::{
     build_revoked_ephemeral, build_secret_envelope, build_web_link_ephemeral,
     build_web_opened_notification, decrypt_v1, default_expiry, default_modal_expiry,
     encode_secret_id, encrypt_v1, extract_bearer_token, extract_interaction_payload,
-    hash_api_token, hash_secret_id, is_valid_id_hash, is_valid_secret_id, parse_slash_command,
-    validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    hash_api_token, hash_secret_id, is_valid_id_hash, is_valid_secret_id, modal_expiry_after,
+    parse_slash_command, validate_create_secret_request, validate_expiry_timestamp, validate_label,
     validate_response_url, verify_slack_signature, CreateSecretRequest, DeliveryTarget,
-    InteractionPayload, ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET,
-    ACTION_REVOKE_SECRET, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, SECRET_ID_RANDOM_LEN,
+    InteractionPayload, ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D,
+    ACTION_EXPIRY_PRESET_4H, ACTION_EXPIRY_PRESET_7D, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, PRESET_1D_SECS,
+    PRESET_4H_SECS, PRESET_7D_SECS, SECRET_ID_RANDOM_LEN,
 };
 use serde_json::{json, Value};
 use worker::{Context, Env, Method, Request, Response, Result};
@@ -212,7 +214,7 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
             handle_web_secret_status(&env, id_hash).await
         }
         (Method::Post, "/api/s/reveal") => handle_web_secret_reveal(&mut req, &env, &ctx).await,
-        (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
+        (Method::Post, "/slash") => handle_slash(&mut req, &env).await,
         (Method::Post, "/interactive") => handle_interactive(&mut req, &env, &ctx).await,
         (Method::Post, "/api/v1/secrets") => handle_api_create_secret(&mut req, &env, &ctx).await,
         (Method::Delete, p) if p.starts_with("/api/v1/secrets/") => {
@@ -277,7 +279,7 @@ async fn handle_health(env: &Env) -> Result<Response> {
     )
 }
 
-async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+async fn handle_slash(req: &mut Request, env: &Env) -> Result<Response> {
     let secrets = match load_secrets(env) {
         Ok(s) => s,
         Err(missing) => {
@@ -328,91 +330,29 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     }
 
     let now = now_unix_secs();
-
-    if cmd.text.trim().is_empty() {
-        let initial_expiry = default_modal_expiry(now);
-        let modal = build_create_secret_modal(&cmd.response_url, initial_expiry);
-        if let Err(err) = open_modal(&secrets.bot_token, &cmd.trigger_id, &modal).await {
-            log_error("open_modal_failed", json!({ "error": err.to_string() }));
-            return Response::from_json(&build_error_ephemeral(
-                ":x: Could not open secret modal",
-                "Slack returned an error opening the modal. Please try again.",
-            ));
-        }
-        return Response::empty();
-    }
-
-    if cmd.text.chars().count() > MAX_SECRET_CHARS {
-        return Response::from_json(&build_error_ephemeral(
-            ":warning: Secret too long",
-            &format!("Secret messages are limited to {MAX_SECRET_CHARS} characters."),
-        ));
-    }
-
-    let expires_at = default_expiry(now);
-    let (secret_id, id_hash, ciphertext) =
-        match store_secret_params(&cmd.text, &secrets.encryption_key) {
-            Ok(v) => v,
-            Err(reason) => {
-                log_error("slash_encrypt_failed", json!({ "reason": reason }));
-                return Response::from_json(&build_error_ephemeral(
-                    ":x: Sorry, an error occurred",
-                    "Could not encrypt your secret.",
-                ));
-            }
-        };
-
-    let db = match env.d1("DB") {
-        Ok(d) => d,
-        Err(err) => {
-            log_error(
-                "slash_db_binding_missing",
-                json!({ "error": err.to_string() }),
-            );
-            return Response::from_json(&build_error_ephemeral(
-                ":x: Sorry, an error occurred",
-                "Database unavailable.",
-            ));
-        }
+    let prefill = if cmd.text.trim().is_empty() {
+        None
+    } else {
+        Some(cmd.text.as_str())
     };
 
-    if let Err(err) = insert_secret(
-        &db,
-        NewSecretRow {
-            id_hash: &id_hash,
-            ciphertext: &ciphertext,
-            expires_at,
-            created_at: now,
-            delivery_mode: "slack",
-            label: None,
-            created_by_token_id: None,
-            created_by_user_id: Some(&cmd.user_id),
-            notify_on_open: false,
-        },
-    )
-    .await
-    {
-        log_error(
-            "slash_db_insert_failed",
-            json!({ "error": err.to_string() }),
-        );
+    if prefill.map(|s| s.chars().count()).unwrap_or(0) > MAX_MODAL_INPUT_CHARS {
         return Response::from_json(&build_error_ephemeral(
-            ":x: Sorry, an error occurred",
-            "Could not store your secret.",
+            ":warning: Secret too long",
+            "Secret messages are limited to 3,000 characters in Slack (up to 10,000 via the REST API).",
         ));
     }
 
-    let envelope =
-        build_secret_envelope(&cmd.user_id, &cmd.user_name, None, &secret_id, expires_at);
-    let response_url = cmd.response_url;
-    ctx.wait_until(async move {
-        if let Err(err) = post_response_url(&response_url, &envelope).await {
-            log_error(
-                "slash_post_envelope_failed",
-                json!({ "error": err.to_string() }),
-            );
-        }
-    });
+    let initial_expiry = default_modal_expiry(now);
+    let modal =
+        build_create_secret_modal(&cmd.response_url, initial_expiry, prefill, Some("7d"), 0);
+    if let Err(err) = open_modal(&secrets.bot_token, &cmd.trigger_id, &modal).await {
+        log_error("open_modal_failed", json!({ "error": err.to_string() }));
+        return Response::from_json(&build_error_ephemeral(
+            ":x: Could not open secret modal",
+            "Slack returned an error opening the modal. Please try again.",
+        ));
+    }
 
     Response::empty()
 }
@@ -503,16 +443,16 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             };
             let delivery_mode = if is_web_link { "web" } else { "slack" };
 
-            let expires_at = match view
-                .get_selected_date_time(EXPIRY_DATETIME_BLOCK_ID, EXPIRY_DATETIME_ACTION_ID)
-            {
-                Some(ts) => match validate_expiry_timestamp(ts, now) {
+            let expires_at = match view.find_selected_date_time_by_prefix(
+                EXPIRY_DATETIME_BLOCK_ID,
+                EXPIRY_DATETIME_ACTION_ID,
+            ) {
+                Some((block_id, ts)) => match validate_expiry_timestamp(ts, now) {
                     Ok(valid) => valid,
                     Err(err) => {
                         let msg = err.to_string();
                         return Response::from_json(&build_modal_validation_errors(&[(
-                            EXPIRY_DATETIME_BLOCK_ID,
-                            &msg,
+                            &block_id, &msg,
                         )]));
                     }
                 },
@@ -616,12 +556,58 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             team,
             user,
             response_url,
+            view,
             actions,
-            ..
         } => {
             if !is_team_allowed(env, &team.id) {
                 log_warn("block_actions_team_denied", json!({ "team_id": team.id }));
                 return Response::error("Forbidden", 403);
+            }
+
+            let Some(action) = actions.into_iter().next() else {
+                return Response::empty();
+            };
+
+            if let Some((duration_secs, preset_label)) = match action.action_id.as_str() {
+                ACTION_EXPIRY_PRESET_4H => Some((PRESET_4H_SECS, "4h")),
+                ACTION_EXPIRY_PRESET_1D => Some((PRESET_1D_SECS, "1d")),
+                ACTION_EXPIRY_PRESET_7D => Some((PRESET_7D_SECS, "7d")),
+                _ => None,
+            } {
+                let Some(view) = view else {
+                    return Response::empty();
+                };
+                let Some(view_id) = view.id.filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
+                let meta: ModalMetadata = match serde_json::from_str(&view.private_metadata) {
+                    Ok(m) => m,
+                    Err(_) => return Response::empty(),
+                };
+                if validate_response_url(&meta.response_url).is_err() {
+                    return Response::empty();
+                }
+
+                let next_rev = meta.expiry_rev.wrapping_add(1);
+                let next_expiry = modal_expiry_after(now_unix_secs(), duration_secs);
+                let updated_view = build_create_secret_modal(
+                    &meta.response_url,
+                    next_expiry,
+                    None,
+                    Some(preset_label),
+                    next_rev,
+                );
+                let bot_token = secrets.bot_token;
+                let view_hash = view.hash;
+                ctx.wait_until(async move {
+                    if let Err(err) =
+                        update_modal(&bot_token, &view_id, view_hash.as_deref(), &updated_view)
+                            .await
+                    {
+                        log_error("update_modal_failed", json!({ "error": err.to_string() }));
+                    }
+                });
+                return Response::empty();
             }
 
             let Some(response_url) = response_url else {
@@ -630,10 +616,6 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             if validate_response_url(&response_url).is_err() {
                 return Response::error("Bad Request", 400);
             }
-
-            let Some(action) = actions.into_iter().next() else {
-                return Response::empty();
-            };
 
             match action.action_id.as_str() {
                 ACTION_READ_SECRET => {

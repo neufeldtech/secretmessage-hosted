@@ -4,6 +4,7 @@ use std::fmt;
 use worker::{Error, Fetch, Headers, Method, Request, RequestInit, Result};
 
 const VIEWS_OPEN_URL: &str = "https://slack.com/api/views.open";
+const VIEWS_UPDATE_URL: &str = "https://slack.com/api/views.update";
 const CONVERSATIONS_OPEN_URL: &str = "https://slack.com/api/conversations.open";
 const CHAT_POST_MESSAGE_URL: &str = "https://slack.com/api/chat.postMessage";
 
@@ -174,6 +175,26 @@ pub async fn open_modal(bot_token: &str, trigger_id: &str, view: &Value) -> Resu
         .await
         .map(|_| ())
         .map_err(|err| Error::RustError(format!("Slack views.open failed: {err}")))
+}
+
+/// Updates an open Block Kit modal via Slack's `views.update` API.
+pub async fn update_modal(
+    bot_token: &str,
+    view_id: &str,
+    hash: Option<&str>,
+    view: &Value,
+) -> Result<()> {
+    let mut payload = json!({
+        "view_id": view_id,
+        "view": view,
+    });
+    if let Some(h) = hash.filter(|s| !s.is_empty()) {
+        payload["hash"] = Value::String(h.to_string());
+    }
+    slack_api_post("views.update", VIEWS_UPDATE_URL, bot_token, &payload)
+        .await
+        .map(|_| ())
+        .map_err(|err| Error::RustError(format!("Slack views.update failed: {err}")))
 }
 
 /// Resolves a Slack user ID from an email address via `users.lookupByEmail`.

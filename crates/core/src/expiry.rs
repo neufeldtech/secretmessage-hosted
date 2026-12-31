@@ -4,6 +4,10 @@ pub const DEFAULT_EXPIRY_DAYS: i64 = 7;
 pub const MAX_EXPIRY_DAYS: i64 = 30;
 pub const SECS_PER_DAY: i64 = 86_400;
 
+pub const PRESET_4H_SECS: i64 = 4 * 3_600;
+pub const PRESET_1D_SECS: i64 = SECS_PER_DAY;
+pub const PRESET_7D_SECS: i64 = 7 * SECS_PER_DAY;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ExpiryError {
     #[error("Expiry time must be in the future.")]
@@ -17,10 +21,15 @@ pub fn default_expiry(now_unix_secs: i64) -> i64 {
     now_unix_secs + DEFAULT_EXPIRY_DAYS * SECS_PER_DAY
 }
 
+/// Returns a modal expiration timestamp `duration_secs` ahead, rounded up to a whole minute.
+pub fn modal_expiry_after(now_unix_secs: i64, duration_secs: i64) -> i64 {
+    let target = now_unix_secs + duration_secs;
+    (target + 59).div_euclid(60) * 60
+}
+
 /// Returns the default modal expiration timestamp (7 days ahead, rounded up to a whole minute).
 pub fn default_modal_expiry(now_unix_secs: i64) -> i64 {
-    let target = default_expiry(now_unix_secs);
-    (target + 59).div_euclid(60) * 60
+    modal_expiry_after(now_unix_secs, PRESET_7D_SECS)
 }
 
 /// Validates that an expiration Unix timestamp is in the future and at most 30 days ahead.
@@ -62,6 +71,17 @@ mod tests {
             exact + 60 + 7 * SECS_PER_DAY
         );
         assert_eq!(default_modal_expiry(mid_minute) % 60, 0);
+    }
+
+    #[test]
+    fn modal_expiry_after_supports_presets() {
+        let now = 1_700_000_040; // divisible by 60
+        assert_eq!(modal_expiry_after(now, PRESET_4H_SECS), now + 4 * 3_600);
+        assert_eq!(modal_expiry_after(now, PRESET_1D_SECS), now + SECS_PER_DAY);
+        assert_eq!(
+            modal_expiry_after(now, PRESET_7D_SECS),
+            now + 7 * SECS_PER_DAY
+        );
     }
 
     #[test]
