@@ -1,4 +1,4 @@
-use crate::api::MAX_API_LABEL_CHARS;
+use crate::api::{MAX_API_LABEL_CHARS, MAX_API_TOKEN_NAME_CHARS};
 use crate::preferences::{
     normalize_delivery, normalize_expiry_preset, UserPreferences, EXPIRY_PRESET_14D,
     EXPIRY_PRESET_1D, EXPIRY_PRESET_30D, EXPIRY_PRESET_4H, EXPIRY_PRESET_7D,
@@ -7,8 +7,11 @@ pub use crate::preferences::{DELIVERY_SLACK, DELIVERY_WEB_NOTIFY, DELIVERY_WEB_S
 use crate::slack_models::{
     ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_SELECT,
     ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE,
-    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
-    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
+    ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_MODAL_REVOKE_API_TOKEN,
+    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES,
+    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
+    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -58,6 +61,11 @@ pub const PREF_EXPIRY_BLOCK_ID: &str = "pref_expiry_block";
 pub const PREF_EXPIRY_ACTION_ID: &str = "pref_expiry_input";
 pub const PREF_DELIVERY_BLOCK_ID: &str = "pref_delivery_block";
 pub const PREF_DELIVERY_ACTION_ID: &str = "pref_delivery_input";
+pub const API_TOKEN_NAME_BLOCK_ID: &str = "api_token_name_block";
+pub const API_TOKEN_NAME_ACTION_ID: &str = "api_token_name_input";
+pub const API_TOKEN_VALUE_BLOCK_ID: &str = "api_token_value_block";
+pub const API_TOKEN_VALUE_ACTION_ID: &str = "api_token_value_input";
+pub const MAX_UI_API_TOKENS: usize = 20;
 
 pub const INLINE_MODE_MODAL: &str = "modal";
 pub const INLINE_MODE_INSTANT: &str = "instant";
@@ -68,6 +76,22 @@ pub struct ActiveWebSecretSummary {
     pub label: Option<String>,
     pub expires_at: i64,
     pub notify_on_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveApiTokenSummary {
+    pub token_id: String,
+    pub name: String,
+    pub token_prefix: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AppHomeApiTokens<'a> {
+    pub tokens: &'a [ActiveApiTokenSummary],
+    pub api_endpoint: &'a str,
+    pub admin_restricted: bool,
 }
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
@@ -338,6 +362,7 @@ pub fn build_preferences_modal(
     prefs: &UserPreferences,
     meta: &PreferencesModalMetadata,
     upgrade_notice: Option<&UpgradeNotice>,
+    is_admin: bool,
 ) -> Value {
     let private_metadata = serde_json::to_string(meta).unwrap_or_default();
 
@@ -389,6 +414,27 @@ pub fn build_preferences_modal(
         }),
     ];
 
+    if is_admin {
+        blocks.push(json!({ "type": "divider" }));
+        blocks.push(json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*External API tokens*\nCreate or revoke Bearer tokens for external systems."
+            },
+            "accessory": {
+                "type": "button",
+                "action_id": ACTION_OPEN_API_TOKENS_MODAL,
+                "text": {
+                    "type": "plain_text",
+                    "text": "Manage Tokens",
+                    "emoji": true
+                },
+                "value": "modal"
+            }
+        }));
+    }
+
     if let Some(notice) = upgrade_notice {
         blocks.push(json!({ "type": "divider" }));
         blocks.push(upgrade_notice_block(notice));
@@ -414,10 +460,282 @@ pub fn build_preferences_modal(
     })
 }
 
-/// Builds the Slack App Home tab view showing live user defaults and active external links.
+fn revoke_token_confirm_dialog() -> Value {
+    json!({
+        "title": {
+            "type": "plain_text",
+            "text": "Revoke API token?"
+        },
+        "text": {
+            "type": "mrkdwn",
+            "text": "Integrations using this token will immediately stop working."
+        },
+        "confirm": {
+            "type": "plain_text",
+            "text": "Revoke"
+        },
+        "deny": {
+            "type": "plain_text",
+            "text": "Cancel"
+        },
+        "style": "danger"
+    })
+}
+
+fn api_token_row_block(token: &ActiveApiTokenSummary, action_id: &str) -> Value {
+    let name = escape_slack_mrkdwn(token.name.trim());
+    let prefix = escape_slack_mrkdwn(token.token_prefix.trim());
+    let last_used = match token.last_used_at {
+        Some(ts) => {
+            format!("Last used <!date^{ts}^{{date_short_pretty}} at {{time}}|timestamp {ts}>")
+        }
+        None => "Never used".to_string(),
+    };
+    json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": format!(
+                "*{name}* · `{prefix}...`\nCreated <!date^{}^{{date_short_pretty}}|timestamp {}> · {last_used}",
+                token.created_at, token.created_at
+            )
+        },
+        "accessory": {
+            "type": "button",
+            "style": "danger",
+            "action_id": action_id,
+            "text": {
+                "type": "plain_text",
+                "text": "Revoke",
+                "emoji": true
+            },
+            "value": token.token_id,
+            "confirm": revoke_token_confirm_dialog()
+        }
+    })
+}
+
+fn api_token_admin_hint(admin_restricted: bool) -> &'static str {
+    if admin_restricted {
+        "Restricted to configured workspace admins."
+    } else {
+        "All workspace members can manage tokens. Set ADMIN_USER_IDS in Worker vars to restrict."
+    }
+}
+
+fn api_token_name_input_block() -> Value {
+    json!({
+        "type": "input",
+        "block_id": API_TOKEN_NAME_BLOCK_ID,
+        "optional": false,
+        "label": {
+            "type": "plain_text",
+            "text": "New token name"
+        },
+        "hint": {
+            "type": "plain_text",
+            "text": "Shown as the non-spoofable sender on secrets delivered by this token."
+        },
+        "element": {
+            "type": "plain_text_input",
+            "action_id": API_TOKEN_NAME_ACTION_ID,
+            "max_length": MAX_API_TOKEN_NAME_CHARS,
+            "placeholder": {
+                "type": "plain_text",
+                "text": "e.g. GitHub Actions, PagerDuty"
+            }
+        }
+    })
+}
+
+/// Builds the stacked modal listing active REST API tokens with inline creation and revocation.
+pub fn build_api_tokens_modal(
+    tokens: &[ActiveApiTokenSummary],
+    api_endpoint: &str,
+    admin_restricted: bool,
+    status_banner: Option<&str>,
+) -> Value {
+    let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let mut blocks = Vec::new();
+
+    if let Some(banner) = status_banner.filter(|s| !s.is_empty()) {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [{ "type": "mrkdwn", "text": banner }]
+        }));
+    }
+
+    blocks.push(api_token_name_input_block());
+    blocks.push(json!({
+        "type": "context",
+        "elements": [{
+            "type": "mrkdwn",
+            "text": format!("Endpoint: `POST {escaped_endpoint}` · {}", api_token_admin_hint(admin_restricted))
+        }]
+    }));
+    blocks.push(json!({ "type": "divider" }));
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*Active tokens*"
+        }
+    }));
+
+    if tokens.is_empty() {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [{ "type": "mrkdwn", "text": "No active API tokens yet." }]
+        }));
+    } else {
+        for token in tokens.iter().take(MAX_UI_API_TOKENS) {
+            blocks.push(api_token_row_block(token, ACTION_MODAL_REVOKE_API_TOKEN));
+        }
+        if tokens.len() >= MAX_UI_API_TOKENS {
+            blocks.push(json!({
+                "type": "context",
+                "elements": [{ "type": "mrkdwn", "text": "Showing the 20 newest active tokens." }]
+            }));
+        }
+    }
+
+    json!({
+        "type": "modal",
+        "callback_id": API_TOKENS_MODAL_CALLBACK_ID,
+        "title": {
+            "type": "plain_text",
+            "text": "External API Tokens"
+        },
+        "submit": {
+            "type": "plain_text",
+            "text": "Create Token"
+        },
+        "close": {
+            "type": "plain_text",
+            "text": "Close"
+        },
+        "blocks": blocks
+    })
+}
+
+/// Builds a lightweight modal opened from App Home to create a new REST API token.
+pub fn build_create_api_token_modal(api_endpoint: &str) -> Value {
+    let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    json!({
+        "type": "modal",
+        "callback_id": CREATE_API_TOKEN_MODAL_CALLBACK_ID,
+        "title": {
+            "type": "plain_text",
+            "text": "Create API Token"
+        },
+        "submit": {
+            "type": "plain_text",
+            "text": "Create Token"
+        },
+        "close": {
+            "type": "plain_text",
+            "text": "Cancel"
+        },
+        "blocks": [
+            api_token_name_input_block(),
+            {
+                "type": "context",
+                "elements": [{
+                    "type": "mrkdwn",
+                    "text": format!("Send secrets with `POST {escaped_endpoint}` using `Authorization: Bearer sm_...`. Only a SHA-256 hash is stored in D1.")
+                }]
+            }
+        ]
+    })
+}
+
+/// Builds the one-time ephemeral modal showing a newly minted raw bearer token.
+pub fn build_api_token_created_modal(
+    token_id: &str,
+    name: &str,
+    raw_token: &str,
+    api_endpoint: &str,
+) -> Value {
+    let escaped_name = escape_slack_mrkdwn(name.trim());
+    let escaped_id = escape_slack_mrkdwn(token_id.trim());
+    let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let curl_example = format!(
+        "curl -X POST {escaped_endpoint} \\\n  -H \"Authorization: Bearer $SECRETMESSAGE_TOKEN\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"secret\":\"...\",\"channel\":\"C0123ABCD\"}}'"
+    );
+
+    json!({
+        "type": "modal",
+        "callback_id": API_TOKEN_CREATED_MODAL_CALLBACK_ID,
+        "title": {
+            "type": "plain_text",
+            "text": "API Token Created"
+        },
+        "submit": {
+            "type": "plain_text",
+            "text": "Done"
+        },
+        "close": {
+            "type": "plain_text",
+            "text": "Close"
+        },
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": format!(":key: *API token created for {escaped_name}*\nCopy and store this bearer token now — only its SHA-256 hash is stored in D1 and it will *never* be shown again.")
+                }
+            },
+            {
+                "type": "input",
+                "block_id": API_TOKEN_VALUE_BLOCK_ID,
+                "optional": false,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Bearer token (copy now)"
+                },
+                "hint": {
+                    "type": "plain_text",
+                    "text": "Tap to select all and copy. Tap Done or Close once saved."
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": API_TOKEN_VALUE_ACTION_ID,
+                    "initial_value": raw_token
+                }
+            },
+            {
+                "type": "context",
+                "elements": [{
+                    "type": "mrkdwn",
+                    "text": format!("Token ID: `{escaped_id}`")
+                }]
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": format!("*Quick start*\n```{curl_example}```")
+                }
+            }
+        ]
+    })
+}
+
+/// Wraps a replacement modal view in a `response_action: "update"` payload.
+pub fn build_modal_view_update_response(view: Value) -> Value {
+    json!({
+        "response_action": "update",
+        "view": view
+    })
+}
+
+/// Builds the Slack App Home tab view showing live user defaults, active external links,
+/// and (for admins) external REST API token management controls.
 pub fn build_app_home_view(
     prefs: &UserPreferences,
     active_links: &[ActiveWebSecretSummary],
+    api_tokens: Option<AppHomeApiTokens<'_>>,
     command: &str,
     status_banner: Option<&str>,
     upgrade_notice: Option<&UpgradeNotice>,
@@ -551,6 +869,52 @@ pub fn build_app_home_view(
                     "value": link.id_hash
                 }
             }));
+        }
+    }
+
+    if let Some(api) = api_tokens {
+        let escaped_endpoint = escape_slack_mrkdwn(api.api_endpoint);
+        blocks.push(json!({ "type": "divider" }));
+        blocks.push(json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": format!("*External API tokens*\nSend burn-on-read secrets into Slack via `POST {escaped_endpoint}`.")
+            },
+            "accessory": {
+                "type": "button",
+                "style": "primary",
+                "action_id": ACTION_OPEN_CREATE_API_TOKEN_MODAL,
+                "text": {
+                    "type": "plain_text",
+                    "text": "+ Create Token",
+                    "emoji": true
+                },
+                "value": "home"
+            }
+        }));
+        blocks.push(json!({
+            "type": "context",
+            "elements": [{
+                "type": "mrkdwn",
+                "text": api_token_admin_hint(api.admin_restricted)
+            }]
+        }));
+        if api.tokens.is_empty() {
+            blocks.push(json!({
+                "type": "context",
+                "elements": [{ "type": "mrkdwn", "text": "No active API tokens yet." }]
+            }));
+        } else {
+            for token in api.tokens.iter().take(MAX_UI_API_TOKENS) {
+                blocks.push(api_token_row_block(token, ACTION_HOME_REVOKE_API_TOKEN));
+            }
+            if api.tokens.len() >= MAX_UI_API_TOKENS {
+                blocks.push(json!({
+                    "type": "context",
+                    "elements": [{ "type": "mrkdwn", "text": "Showing the 20 newest active tokens." }]
+                }));
+            }
         }
     }
 
@@ -1253,7 +1617,7 @@ mod tests {
             summary: "App Home disabled".to_string(),
             upgrade_url: "https://example.workers.dev/upgrade?t=xyz".to_string(),
         };
-        let modal = build_preferences_modal(&prefs, &meta, Some(&notice));
+        let modal = build_preferences_modal(&prefs, &meta, Some(&notice), false);
         assert_eq!(modal["callback_id"], PREFERENCES_MODAL_CALLBACK_ID);
         assert!(modal["title"]["text"].as_str().unwrap().chars().count() <= 24);
         assert_eq!(
@@ -1271,22 +1635,31 @@ mod tests {
         assert_eq!(modal["blocks"][3]["type"], "divider");
         assert_eq!(modal["blocks"][4]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
 
+        let admin_modal = build_preferences_modal(&prefs, &meta, Some(&notice), true);
+        let admin_blocks = admin_modal["blocks"].as_array().unwrap();
+        assert_eq!(
+            admin_blocks[4]["accessory"]["action_id"],
+            ACTION_OPEN_API_TOKENS_MODAL
+        );
+        assert_eq!(admin_blocks[6]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
+
         let links = vec![ActiveWebSecretSummary {
             id_hash: "a".repeat(64),
             label: Some("Prod <!here> *key*".to_string()),
             expires_at: 1_800_000_000,
             notify_on_open: true,
         }];
-        let home = build_app_home_view(
+        let non_admin_home = build_app_home_view(
             &prefs,
             &links,
+            None,
             "/secret",
             Some("Saved!"),
             Some(&notice),
             "0.2.0",
         );
-        assert_eq!(home["type"], "home");
-        let blocks = home["blocks"].as_array().unwrap();
+        assert_eq!(non_admin_home["type"], "home");
+        let blocks = non_admin_home["blocks"].as_array().unwrap();
         assert_eq!(blocks[2]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
         let serialized = serde_json::to_string(&blocks).unwrap();
         assert!(!serialized.contains("<!here>"));
@@ -1296,6 +1669,127 @@ mod tests {
         assert!(serialized.contains(ACTION_HOME_PREF_INLINE_MODE));
         assert!(serialized.contains(ACTION_HOME_PREF_EXPIRY));
         assert!(serialized.contains(ACTION_HOME_PREF_DELIVERY));
+        assert!(!serialized.contains(ACTION_OPEN_CREATE_API_TOKEN_MODAL));
+        assert!(!serialized.contains(ACTION_HOME_REVOKE_API_TOKEN));
+
+        let tokens = vec![ActiveApiTokenSummary {
+            token_id: "tok_0123456789abcdef".to_string(),
+            name: "CI <!channel> *bot*".to_string(),
+            token_prefix: "sm_abcdef12".to_string(),
+            created_at: 1_798_000_000,
+            last_used_at: Some(1_798_100_000),
+        }];
+        let admin_home = build_app_home_view(
+            &prefs,
+            &links,
+            Some(AppHomeApiTokens {
+                tokens: &tokens,
+                api_endpoint: "https://example.workers.dev/api/v1/secrets",
+                admin_restricted: true,
+            }),
+            "/secret",
+            None,
+            None,
+            "0.2.0",
+        );
+        let admin_serialized = serde_json::to_string(&admin_home["blocks"]).unwrap();
+        assert!(admin_serialized.contains(ACTION_OPEN_CREATE_API_TOKEN_MODAL));
+        assert!(admin_serialized.contains(ACTION_HOME_REVOKE_API_TOKEN));
+        assert!(admin_serialized.contains("Restricted to configured workspace admins."));
+        assert!(admin_serialized.contains("&lt;!channel&gt;"));
+        assert!(admin_serialized.contains("∗bot∗"));
+        assert!(!admin_serialized.contains("<!channel>"));
+        assert!(admin_serialized.contains("Revoke API token?"));
+    }
+
+    #[test]
+    fn api_token_modals_enforce_slack_constraints_and_escape_names() {
+        let endpoint = "https://example.workers.dev/api/v1/secrets";
+        let tokens = vec![ActiveApiTokenSummary {
+            token_id: "tok_fedcba9876543210".to_string(),
+            name: "Ops <!here> *key*".to_string(),
+            token_prefix: "sm_12345678".to_string(),
+            created_at: 1_798_000_000,
+            last_used_at: None,
+        }];
+
+        let list_modal = build_api_tokens_modal(&tokens, endpoint, false, Some("Updated"));
+        assert_eq!(list_modal["callback_id"], API_TOKENS_MODAL_CALLBACK_ID);
+        assert!(
+            list_modal["title"]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 24
+        );
+        assert!(list_modal.get("submit").is_some());
+        let list_json = serde_json::to_string(&list_modal).unwrap();
+        assert!(list_json.contains(ACTION_MODAL_REVOKE_API_TOKEN));
+        assert!(list_json.contains("Never used"));
+        assert!(list_json.contains("All workspace members can manage tokens."));
+        assert!(list_json.contains("&lt;!here&gt;"));
+        assert!(list_json.contains("∗key∗"));
+        assert!(!list_json.contains("<!here>"));
+        assert!(list_json.contains("Revoke API token?"));
+
+        let create_modal = build_create_api_token_modal(endpoint);
+        assert_eq!(
+            create_modal["callback_id"],
+            CREATE_API_TOKEN_MODAL_CALLBACK_ID
+        );
+        assert!(
+            create_modal["title"]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 24
+        );
+        assert!(create_modal.get("submit").is_some());
+        assert_eq!(
+            create_modal["blocks"][0]["block_id"],
+            API_TOKEN_NAME_BLOCK_ID
+        );
+
+        let created_modal = build_api_token_created_modal(
+            "tok_fedcba9876543210",
+            "Ops <!here> *key*",
+            "sm_raw_example_value",
+            endpoint,
+        );
+        assert_eq!(
+            created_modal["callback_id"],
+            API_TOKEN_CREATED_MODAL_CALLBACK_ID
+        );
+        assert!(
+            created_modal["title"]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 24
+        );
+        assert!(created_modal.get("submit").is_some());
+        assert_eq!(
+            created_modal["blocks"][1]["block_id"],
+            API_TOKEN_VALUE_BLOCK_ID
+        );
+        assert_eq!(
+            created_modal["blocks"][1]["element"]["initial_value"],
+            "sm_raw_example_value"
+        );
+        let created_json = serde_json::to_string(&created_modal).unwrap();
+        assert!(created_json.contains("&lt;!here&gt;"));
+        assert!(created_json.contains("∗key∗"));
+        assert!(created_json.contains("$SECRETMESSAGE_TOKEN"));
+
+        let update = build_modal_view_update_response(created_modal);
+        assert_eq!(update["response_action"], "update");
+        assert_eq!(
+            update["view"]["callback_id"],
+            API_TOKEN_CREATED_MODAL_CALLBACK_ID
+        );
     }
 
     #[test]

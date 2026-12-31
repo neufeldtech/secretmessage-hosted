@@ -5,7 +5,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0005_app_state.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`).
+- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0006_query_indexes.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`).
 - **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). Optional `/oauth/install` and `/oauth/callback` routes are strictly pinned to the single workspace and app ID.
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
@@ -138,7 +138,7 @@ git push
 Cloudflare Workers Builds automatically rebuilds and redeploys on push.
 
 ### Managing Per-Vendor REST API Tokens
-Tokens are generated locally by `./scripts/api-token.sh` and stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) with no public admin HTTP route:
+Tokens are stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) with no public admin HTTP route. Manage them either inside Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, optionally restricted via `ADMIN_USER_IDS`; newly created raw `sm_...` tokens are shown once inside an ephemeral modal) or locally via `./scripts/api-token.sh`:
 ```bash
 ./scripts/api-token.sh create --name "GitHub Actions"
 ./scripts/api-token.sh list

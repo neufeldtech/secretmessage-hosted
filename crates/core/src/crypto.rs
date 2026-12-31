@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const SECRET_ID_RANDOM_LEN: usize = 32;
+pub const API_TOKEN_ID_RANDOM_LEN: usize = 8;
+pub const API_TOKEN_RANDOM_LEN: usize = 32;
 pub const NONCE_LEN: usize = 12;
 pub const MAX_SECRET_CHARS: usize = 10_000;
 pub const MIN_PEPPER_LEN: usize = 16;
@@ -58,6 +60,21 @@ pub enum CryptoError {
 /// Encodes 32 random bytes into a URL-safe, unpadded Base64 secret identifier.
 pub fn encode_secret_id(random_bytes: [u8; SECRET_ID_RANDOM_LEN]) -> String {
     URL_SAFE_NO_PAD.encode(random_bytes)
+}
+
+/// Encodes 8 random bytes into a REST API token ID matching `scripts/api-token.sh` (`tok_<16 hex>`).
+pub fn encode_api_token_id(random_bytes: [u8; API_TOKEN_ID_RANDOM_LEN]) -> String {
+    format!("tok_{}", hex::encode(random_bytes))
+}
+
+/// Encodes 32 random bytes into a REST API bearer token matching `scripts/api-token.sh` (`sm_<b64url>`).
+pub fn encode_api_token(random_bytes: [u8; API_TOKEN_RANDOM_LEN]) -> String {
+    format!("sm_{}", URL_SAFE_NO_PAD.encode(random_bytes))
+}
+
+/// Returns the non-secret display prefix of a REST API bearer token (first 11 characters).
+pub fn api_token_prefix(raw_token: &str) -> String {
+    raw_token.chars().take(11).collect()
 }
 
 /// Computes the domain-separated SHA-256 hex digest of a secret identifier for D1 storage and AAD.
@@ -315,6 +332,26 @@ mod tests {
         let plain_sha = hex::encode(Sha256::digest(raw.as_bytes()));
         assert_ne!(h, plain_sha);
         assert_ne!(h, hash_secret_id(raw));
+    }
+
+    #[test]
+    fn encodes_api_token_and_id_matching_cli_format() {
+        let tid = encode_api_token_id([0xab; API_TOKEN_ID_RANDOM_LEN]);
+        assert!(tid.starts_with("tok_"));
+        assert_eq!(tid.len(), 20);
+        assert!(tid[4..].bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let raw = encode_api_token([0xff; API_TOKEN_RANDOM_LEN]);
+        assert!(raw.starts_with("sm_"));
+        assert_eq!(raw.len(), 46);
+        assert!(raw[3..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+
+        let prefix = api_token_prefix(&raw);
+        assert_eq!(prefix.len(), 11);
+        assert!(raw.starts_with(&prefix));
+        assert_eq!(hash_api_token(&raw).len(), 64);
     }
 
     #[test]

@@ -13,12 +13,19 @@ pub const ACTION_EXPIRY_PRESET_1D: &str = "expiry_preset_1d";
 pub const ACTION_EXPIRY_PRESET_7D: &str = "expiry_preset_7d";
 pub const ACTION_OPEN_PREFERENCES: &str = "open_preferences_modal";
 pub const ACTION_OPEN_UPGRADE_URL: &str = "open_upgrade_url";
+pub const ACTION_OPEN_API_TOKENS_MODAL: &str = "open_api_tokens_modal";
+pub const ACTION_OPEN_CREATE_API_TOKEN_MODAL: &str = "open_create_api_token_modal";
+pub const ACTION_HOME_REVOKE_API_TOKEN: &str = "home_revoke_api_token";
+pub const ACTION_MODAL_REVOKE_API_TOKEN: &str = "modal_revoke_api_token";
 pub const ACTION_HOME_PREF_INLINE_MODE: &str = "home_pref_inline_mode";
 pub const ACTION_HOME_PREF_EXPIRY: &str = "home_pref_expiry";
 pub const ACTION_HOME_PREF_DELIVERY: &str = "home_pref_delivery";
 pub const ACTION_HOME_REVOKE_WEB_SECRET: &str = "home_revoke_web_secret";
 pub const MODAL_CALLBACK_ID: &str = "create_secret_modal";
 pub const PREFERENCES_MODAL_CALLBACK_ID: &str = "user_preferences_modal";
+pub const API_TOKENS_MODAL_CALLBACK_ID: &str = "api_tokens_modal";
+pub const CREATE_API_TOKEN_MODAL_CALLBACK_ID: &str = "create_api_token_modal";
+pub const API_TOKEN_CREATED_MODAL_CALLBACK_ID: &str = "api_token_created_modal";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SlackError {

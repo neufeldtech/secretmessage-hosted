@@ -5,6 +5,7 @@ use thiserror::Error;
 use url::Url;
 
 pub const MAX_API_LABEL_CHARS: usize = 140;
+pub const MAX_API_TOKEN_NAME_CHARS: usize = 80;
 pub const MAX_API_TOKEN_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub enum ApiValidationError {
         "Field 'label' must be at most {max} characters and cannot contain control characters."
     )]
     InvalidLabel { max: usize },
+    #[error("Token name must be 1 to {max} characters and cannot contain control characters.")]
+    InvalidTokenName { max: usize },
     #[error("Provide exactly one delivery target: 'channel', 'user', 'email', or 'link': true.")]
     MissingTarget,
     #[error(
@@ -80,6 +83,7 @@ impl ApiValidationError {
             Self::EmptySecret => "empty_secret",
             Self::SecretTooLong { .. } => "secret_too_long",
             Self::InvalidLabel { .. } => "invalid_label",
+            Self::InvalidTokenName { .. } => "invalid_token_name",
             Self::MissingTarget => "missing_target",
             Self::MultipleTargets => "multiple_targets",
             Self::InvalidChannel => "invalid_channel",
@@ -237,6 +241,27 @@ pub fn validate_create_secret_request(
         target,
         expires_at,
     })
+}
+
+/// Validates a REST API token display name (trimmed, 1..=80 chars, no control characters).
+pub fn validate_api_token_name(raw: &str) -> Result<String, ApiValidationError> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > MAX_API_TOKEN_NAME_CHARS || trimmed.chars().any(|c| c.is_control()) {
+        return Err(ApiValidationError::InvalidTokenName {
+            max: MAX_API_TOKEN_NAME_CHARS,
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a REST API token ID (`tok_...`).
+pub fn is_valid_api_token_id(token_id: &str) -> bool {
+    token_id.starts_with("tok_")
+        && (5..=64).contains(&token_id.len())
+        && token_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Validates that a secret `id_hash` path parameter is a 64-character hex SHA-256 digest.
@@ -481,5 +506,35 @@ mod tests {
             validate_label(Some("  DB key ".into())).unwrap(),
             Some("DB key".into())
         );
+    }
+
+    #[test]
+    fn validates_api_token_name_and_id() {
+        assert_eq!(
+            validate_api_token_name("  GitHub Actions  ").unwrap(),
+            "GitHub Actions"
+        );
+        assert_eq!(
+            validate_api_token_name("   ").unwrap_err().code(),
+            "invalid_token_name"
+        );
+        assert_eq!(
+            validate_api_token_name("bad\nname").unwrap_err().code(),
+            "invalid_token_name"
+        );
+        let max_ok = "a".repeat(MAX_API_TOKEN_NAME_CHARS);
+        assert_eq!(validate_api_token_name(&max_ok).unwrap(), max_ok);
+        let too_long = "a".repeat(MAX_API_TOKEN_NAME_CHARS + 1);
+        assert_eq!(
+            validate_api_token_name(&too_long).unwrap_err().code(),
+            "invalid_token_name"
+        );
+
+        assert!(is_valid_api_token_id("tok_0123456789abcdef"));
+        assert!(is_valid_api_token_id("tok_a-b_c"));
+        assert!(!is_valid_api_token_id("tok_"));
+        assert!(!is_valid_api_token_id("bad_0123456789abcdef"));
+        assert!(!is_valid_api_token_id(&format!("tok_{}", "a".repeat(61))));
+        assert!(!is_valid_api_token_id("tok_bad space"));
     }
 }

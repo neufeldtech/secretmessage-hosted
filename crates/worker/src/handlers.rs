@@ -1,14 +1,16 @@
 use crate::config::{
-    allowed_team_id, config_status_with_d1_token, is_upgrade_admin, load_base_secrets, log_error,
-    log_warn, now_unix_secs, oauth_configured, random_bytes, slack_client_id, slack_client_secret,
-    slack_command, slack_config_refresh_token_secret, static_bot_token, APP_VERSION,
+    admin_user_ids_raw, allowed_team_id, config_status_with_d1_token, is_upgrade_admin,
+    load_base_secrets, log_error, log_warn, now_unix_secs, oauth_configured, random_bytes,
+    slack_client_id, slack_client_secret, slack_command, slack_config_refresh_token_secret,
+    static_bot_token, APP_VERSION,
 };
 use crate::db::{
     delete_secret_by_owner, delete_secret_by_user, delete_secret_unconditional,
     find_active_api_token, get_app_state, get_user_preferences, get_web_secret_status,
-    insert_secret, list_user_active_web_secrets, ping_db, record_manifest_synced,
-    save_config_refresh_token, save_oauth_bot_token, take_secret_atomic, touch_api_token_last_used,
-    update_app_telemetry, upsert_user_preferences, ActiveApiToken, AppState, NewSecretRow,
+    insert_api_token, insert_secret, list_active_api_tokens, list_user_active_web_secrets, ping_db,
+    record_manifest_synced, revoke_api_token_by_id, save_config_refresh_token,
+    save_oauth_bot_token, take_secret_atomic, touch_api_token_last_used, update_app_telemetry,
+    upsert_user_preferences, ActiveApiToken, AppState, NewSecretRow,
 };
 use crate::html::{
     render_home_page, render_oauth_result_page, render_setup_page, render_upgrade_page,
@@ -28,28 +30,35 @@ use secretmessage_core::slack_ui::{
     SECRET_LABEL_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
 };
 use secretmessage_core::{
-    build_api_secret_chat_message, build_app_home_view, build_create_secret_modal,
-    build_delete_original, build_error_ephemeral, build_modal_validation_errors,
-    build_oauth_authorize_url, build_preferences_modal, build_revealed_secret_ephemeral,
-    build_revoked_ephemeral, build_secret_envelope, build_token_reconnect_ephemeral,
-    build_web_link_ephemeral, build_web_opened_notification, decrypt_token_v1, decrypt_v1,
-    default_expiry, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
+    api_token_prefix, build_api_secret_chat_message, build_api_token_created_modal,
+    build_api_tokens_modal, build_app_home_view, build_create_api_token_modal,
+    build_create_secret_modal, build_delete_original, build_error_ephemeral,
+    build_modal_validation_errors, build_modal_view_update_response, build_oauth_authorize_url,
+    build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
+    build_secret_envelope, build_token_reconnect_ephemeral, build_web_link_ephemeral,
+    build_web_opened_notification, decrypt_token_v1, decrypt_v1, default_expiry, encode_api_token,
+    encode_api_token_id, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
     expiry_preset_secs, extract_bearer_token, extract_cookie, extract_interaction_payload,
-    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_same_origin_post, is_valid_id_hash,
-    is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset,
-    normalize_scopes_csv, parse_form_param, parse_scopes_csv, parse_slack_event,
-    parse_slash_command, render_slack_manifest_json, sign_oauth_state, sign_upgrade_token,
-    validate_create_secret_request, validate_expiry_timestamp, validate_label,
-    validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_token,
-    CreateSecretRequest, DeliveryTarget, InteractionPayload, ModalMetadata,
-    PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice, UserPreferences,
-    ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
-    ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
-    ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET,
-    ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, OAUTH_STATE_TTL_SECS,
-    PREFERENCES_MODAL_CALLBACK_ID, SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT,
-    TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
+    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_admin_user, is_same_origin_post,
+    is_valid_api_token_id, is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id,
+    modal_expiry_after, normalize_expiry_preset, normalize_scopes_csv, parse_form_param,
+    parse_scopes_csv, parse_slack_event, parse_slash_command, render_slack_manifest_json,
+    sign_oauth_state, sign_upgrade_token, validate_api_token_name, validate_create_secret_request,
+    validate_expiry_timestamp, validate_label, validate_response_url, verify_oauth_state,
+    verify_slack_signature, verify_upgrade_token, AppHomeApiTokens, CreateSecretRequest,
+    DeliveryTarget, InteractionPayload, ModalMetadata, PreferencesModalMetadata,
+    SlackEventEnvelope, UpgradeNotice, UserPreferences, ACTION_DELETE_EPHEMERAL,
+    ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H, ACTION_EXPIRY_PRESET_7D,
+    ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY,
+    ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET,
+    ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_TOKENS_MODAL,
+    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
+    API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_ID_RANDOM_LEN, API_TOKEN_NAME_ACTION_ID,
+    API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN, CREATE_API_TOKEN_MODAL_CALLBACK_ID,
+    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS, MODAL_CALLBACK_ID, NONCE_LEN,
+    OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID, SECRET_ID_RANDOM_LEN,
+    TOKEN_PURPOSE_SLACK_BOT, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
 };
 use serde_json::{json, Value};
 use worker::{Context, D1Database, Env, Method, Request, Response, Result};
@@ -59,6 +68,7 @@ const MAX_INTERACTIVE_BODY_BYTES: usize = 128 * 1024;
 const MAX_EVENTS_BODY_BYTES: usize = 64 * 1024;
 const MAX_API_BODY_BYTES: usize = 64 * 1024;
 const MAX_FORM_BODY_BYTES: usize = 4 * 1024;
+const API_TOKEN_LAST_USED_MIN_INTERVAL_SECS: i64 = 300;
 const UPGRADE_SESSION_COOKIE: &str = "sm_upgrade_session";
 const OAUTH_STATE_COOKIE: &str = "sm_oauth_state";
 const LOGO_SVG: &str = include_str!("../../../assets/logo.svg");
@@ -77,15 +87,6 @@ impl TokenSource {
             TokenSource::WorkerSecret => "worker_secret",
         }
     }
-}
-
-struct RuntimeContext {
-    signing_secret: String,
-    encryption_key: String,
-    bot_token: String,
-    #[allow(dead_code)]
-    token_source: TokenSource,
-    app_state: AppState,
 }
 
 fn resolve_bot_token(
@@ -121,23 +122,33 @@ async fn load_app_state_safe(db: Option<&D1Database>) -> AppState {
     }
 }
 
-async fn load_runtime_context(
+fn api_secrets_endpoint(origin: &str) -> String {
+    format!("{}/api/v1/secrets", origin.trim_end_matches('/'))
+}
+
+async fn probe_db_and_app_state(db: Option<&D1Database>) -> (bool, AppState) {
+    let Some(db) = db else {
+        return (false, AppState::default());
+    };
+    match get_app_state(db).await {
+        Ok(state) => (true, state),
+        Err(err) => {
+            log_warn("load_app_state_failed", json!({ "error": err.to_string() }));
+            (ping_db(db).await.is_ok(), AppState::default())
+        }
+    }
+}
+
+async fn resolve_bot_context(
     env: &Env,
     db: Option<&D1Database>,
-) -> std::result::Result<RuntimeContext, Vec<&'static str>> {
-    let (signing_secret, encryption_key) = load_base_secrets(env)?;
+    encryption_key: &str,
+) -> std::result::Result<(String, AppState), Vec<&'static str>> {
     let app_state = load_app_state_safe(db).await;
-    let Some((bot_token, token_source)) = resolve_bot_token(env, &encryption_key, &app_state)
-    else {
+    let Some((bot_token, _)) = resolve_bot_token(env, encryption_key, &app_state) else {
         return Err(vec!["SLACK_BOT_TOKEN"]);
     };
-    Ok(RuntimeContext {
-        signing_secret,
-        encryption_key,
-        bot_token,
-        token_source,
-        app_state,
-    })
+    Ok((bot_token, app_state))
 }
 
 fn is_token_disconnected_error(code: &str) -> bool {
@@ -488,22 +499,21 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
     }
 }
 
+struct HomeRefreshOptions<'a> {
+    origin: &'a str,
+    command: &'a str,
+    is_admin: bool,
+    admin_restricted: bool,
+    status_banner: Option<&'a str>,
+    upgrade_notice: Option<&'a UpgradeNotice>,
+}
+
 async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
     let origin = request_origin(req);
     let command = slack_command(env);
-    let (d1_ok, has_d1_token) = match env.d1("DB") {
-        Ok(db) => {
-            let ok = ping_db(&db).await.is_ok();
-            let state = if ok {
-                load_app_state_safe(Some(&db)).await
-            } else {
-                AppState::default()
-            };
-            (ok, state.bot_token_enc.is_some())
-        }
-        Err(_) => (false, false),
-    };
-    let status = config_status_with_d1_token(env, has_d1_token);
+    let db_opt = env.d1("DB").ok();
+    let (d1_ok, state) = probe_db_and_app_state(db_opt.as_ref()).await;
+    let status = config_status_with_d1_token(env, state.bot_token_enc.is_some());
     html_page(render_home_page(
         &origin,
         &command,
@@ -516,19 +526,9 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
 async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
     let origin = request_origin(req);
     let command = slack_command(env);
-    let (d1_ok, has_d1_token) = match env.d1("DB") {
-        Ok(db) => {
-            let ok = ping_db(&db).await.is_ok();
-            let state = if ok {
-                load_app_state_safe(Some(&db)).await
-            } else {
-                AppState::default()
-            };
-            (ok, state.bot_token_enc.is_some())
-        }
-        Err(_) => (false, false),
-    };
-    let status = config_status_with_d1_token(env, has_d1_token);
+    let db_opt = env.d1("DB").ok();
+    let (d1_ok, state) = probe_db_and_app_state(db_opt.as_ref()).await;
+    let status = config_status_with_d1_token(env, state.bot_token_enc.is_some());
     html_page(render_setup_page(
         &origin,
         &command,
@@ -540,15 +540,7 @@ async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
 
 async fn handle_health(env: &Env) -> Result<Response> {
     let db_opt = env.d1("DB").ok();
-    let d1_ok = match db_opt.as_ref() {
-        Some(db) => ping_db(db).await.is_ok(),
-        None => false,
-    };
-    let mut state = if d1_ok {
-        load_app_state_safe(db_opt.as_ref()).await
-    } else {
-        AppState::default()
-    };
+    let (d1_ok, mut state) = probe_db_and_app_state(db_opt.as_ref()).await;
 
     let base_ok = load_base_secrets(env).ok();
     let resolved_token = base_ok
@@ -1176,11 +1168,13 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         let user_id = claims.user_id;
         let team_id = oauth_res.team_id;
         let command = slack_command(env);
-        let admin_csv = crate::config::admin_user_ids_raw(env);
+        let admin_csv = admin_user_ids_raw(env);
         let origin_bg = origin.clone();
         let key_bg = encryption_key;
         ctx.wait_until(async move {
-            let notice = if secretmessage_core::is_admin_user(admin_csv.as_deref(), &user_id) {
+            let is_admin = is_admin_user(admin_csv.as_deref(), &user_id);
+            let admin_restricted = admin_csv.is_some();
+            let notice = if is_admin {
                 let eval = evaluate_upgrade(
                     updated_state.granted_scopes.as_deref(),
                     updated_state.home_tab_enabled,
@@ -1201,9 +1195,16 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
                 &updated_state,
                 &new_token,
                 &user_id,
-                &command,
-                Some(":white_check_mark: App reinstalled with updated permissions."),
-                notice.as_ref(),
+                HomeRefreshOptions {
+                    origin: &origin_bg,
+                    command: &command,
+                    is_admin,
+                    admin_restricted,
+                    status_banner: Some(
+                        ":white_check_mark: App reinstalled with updated permissions.",
+                    ),
+                    upgrade_notice: notice.as_ref(),
+                },
             )
             .await;
         });
@@ -1228,9 +1229,7 @@ async fn refresh_app_home(
     state: &AppState,
     bot_token: &str,
     user_id: &str,
-    command: &str,
-    status_banner: Option<&str>,
-    upgrade_notice: Option<&UpgradeNotice>,
+    opts: HomeRefreshOptions<'_>,
 ) {
     let prefs = match get_user_preferences(db, user_id).await {
         Ok(p) => p,
@@ -1253,12 +1252,37 @@ async fn refresh_app_home(
             Vec::new()
         }
     };
+    let api_tokens_list = if opts.is_admin {
+        match list_active_api_tokens(db, MAX_UI_API_TOKENS).await {
+            Ok(tokens) => tokens,
+            Err(err) => {
+                log_warn(
+                    "home_list_api_tokens_failed",
+                    json!({ "error": err.to_string() }),
+                );
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let endpoint = api_secrets_endpoint(opts.origin);
+    let api_tokens_opt = if opts.is_admin {
+        Some(AppHomeApiTokens {
+            tokens: &api_tokens_list,
+            api_endpoint: &endpoint,
+            admin_restricted: opts.admin_restricted,
+        })
+    } else {
+        None
+    };
     let view = build_app_home_view(
         &prefs,
         &active_links,
-        command,
-        status_banner,
-        upgrade_notice,
+        api_tokens_opt,
+        opts.command,
+        opts.status_banner,
+        opts.upgrade_notice,
         APP_VERSION,
     );
     match publish_home_view(bot_token, user_id, &view).await {
@@ -1298,9 +1322,8 @@ async fn refresh_app_home(
 }
 
 async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let db_opt = env.d1("DB").ok();
-    let runtime = match load_runtime_context(env, db_opt.as_ref()).await {
-        Ok(r) => r,
+    let (signing_secret, encryption_key) = match load_base_secrets(env) {
+        Ok(b) => b,
         Err(missing) => {
             log_warn("events_unconfigured", json!({ "missing": missing }));
             return json_status(
@@ -1319,7 +1342,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
         Err(BodyReadError::ReadFailed) => return Response::error("Bad Request", 400),
     };
 
-    if !verify_request_signature(req, &raw_body, &runtime.signing_secret) {
+    if !verify_request_signature(req, &raw_body, &signing_secret) {
         log_warn("events_invalid_signature", json!({}));
         return Response::error("Unauthorized", 401);
     }
@@ -1334,14 +1357,20 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
         Err(_) => return Response::error("Bad Request", 400),
     };
     let now = now_unix_secs();
+    let db_opt = env.d1("DB").ok();
 
     match envelope {
         SlackEventEnvelope::UrlVerification { challenge } => {
             if let Some(db) = db_opt {
-                let state = runtime.app_state;
                 ctx.wait_until(async move {
-                    maybe_sync_app_telemetry(&db, &state, None, None, None, None, Some(now), now)
-                        .await;
+                    if let Err(err) =
+                        update_app_telemetry(&db, None, None, None, None, Some(now), now).await
+                    {
+                        log_warn(
+                            "update_app_telemetry_failed",
+                            json!({ "error": err.to_string() }),
+                        );
+                    }
                 });
             }
             json_status(200, &json!({ "challenge": challenge }))
@@ -1355,12 +1384,28 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                 log_warn("events_team_denied", json!({ "team_id": team_id }));
                 return Response::error("Forbidden", 403);
             }
+            let (bot_token, app_state) =
+                match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+                    Ok(ctx_vals) => ctx_vals,
+                    Err(missing) => {
+                        log_warn("events_unconfigured", json!({ "missing": missing }));
+                        return json_status(
+                            503,
+                            &json!({
+                                "error": "worker_unconfigured",
+                                "missing_secrets": missing,
+                            }),
+                        );
+                    }
+                };
             let origin = request_origin(req);
             let command = slack_command(env);
+            let admin_csv = admin_user_ids_raw(env);
+            let admin_restricted = admin_csv.is_some();
             let user_id_opt = event.user.filter(|s| !s.is_empty());
             let is_home_opened =
                 event.event_type == "app_home_opened" && event.tab.as_deref() == Some("home");
-            let mut effective_state = runtime.app_state.clone();
+            let mut effective_state = app_state.clone();
             if is_home_opened {
                 effective_state.home_tab_enabled = Some(true);
             }
@@ -1368,7 +1413,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                 build_upgrade_notice_for_user(
                     env,
                     &origin,
-                    &runtime.encryption_key,
+                    &encryption_key,
                     &effective_state,
                     &team_id,
                     uid,
@@ -1377,8 +1422,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
             });
 
             if let Some(db) = db_opt {
-                let bot_token = runtime.bot_token;
-                let state = runtime.app_state;
+                let state = app_state;
                 let home_enabled_telemetry = if is_home_opened { Some(true) } else { None };
                 ctx.wait_until(async move {
                     maybe_sync_app_telemetry(
@@ -1394,14 +1438,20 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                     .await;
                     if is_home_opened {
                         if let Some(user_id) = user_id_opt {
+                            let is_admin = is_admin_user(admin_csv.as_deref(), &user_id);
                             refresh_app_home(
                                 &db,
                                 &effective_state,
                                 &bot_token,
                                 &user_id,
-                                &command,
-                                None,
-                                notice.as_ref(),
+                                HomeRefreshOptions {
+                                    origin: &origin,
+                                    command: &command,
+                                    is_admin,
+                                    admin_restricted,
+                                    status_banner: None,
+                                    upgrade_notice: notice.as_ref(),
+                                },
                             )
                             .await;
                         }
@@ -1415,9 +1465,8 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
 }
 
 async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let db_opt = env.d1("DB").ok();
-    let runtime = match load_runtime_context(env, db_opt.as_ref()).await {
-        Ok(r) => r,
+    let (signing_secret, encryption_key) = match load_base_secrets(env) {
+        Ok(b) => b,
         Err(missing) => {
             log_warn("slash_unconfigured", json!({ "missing": missing }));
             return json_status(
@@ -1436,7 +1485,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         Err(BodyReadError::ReadFailed) => return Response::error("Bad Request", 400),
     };
 
-    if !verify_request_signature(req, &raw_body, &runtime.signing_secret) {
+    if !verify_request_signature(req, &raw_body, &signing_secret) {
         log_warn("slash_invalid_signature", json!({}));
         return Response::error("Unauthorized", 401);
     }
@@ -1465,6 +1514,22 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         return Response::error("Bad Request", 400);
     }
 
+    let db_opt = env.d1("DB").ok();
+    let (bot_token, app_state) =
+        match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+            Ok(ctx_vals) => ctx_vals,
+            Err(missing) => {
+                log_warn("slash_unconfigured", json!({ "missing": missing }));
+                return json_status(
+                    503,
+                    &json!({
+                        "error": "worker_unconfigured",
+                        "missing_secrets": missing,
+                    }),
+                );
+            }
+        };
+
     let prefs = match db_opt.as_ref() {
         Some(db) => match get_user_preferences(db, &cmd.user_id).await {
             Ok(p) => p,
@@ -1484,6 +1549,9 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
 
     let now = now_unix_secs();
     let origin = request_origin(req);
+    let admin_csv = admin_user_ids_raw(env);
+    let admin_restricted = admin_csv.is_some();
+    let is_admin = is_admin_user(admin_csv.as_deref(), &cmd.user_id);
     let prefill = if cmd.text.trim().is_empty() {
         None
     } else {
@@ -1492,13 +1560,13 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     let upgrade_notice = build_upgrade_notice_for_user(
         env,
         &origin,
-        &runtime.encryption_key,
-        &runtime.app_state,
+        &encryption_key,
+        &app_state,
         &cmd.team_id,
         &cmd.user_id,
         now,
     );
-    let missing_dm_scopes = !has_dm_alert_scopes(runtime.app_state.granted_scopes.as_deref());
+    let missing_dm_scopes = !has_dm_alert_scopes(app_state.granted_scopes.as_deref());
 
     if let Some(secret_text) = prefill.filter(|_| !prefs.always_open_modal) {
         if secret_text.chars().count() > MAX_SECRET_CHARS {
@@ -1517,7 +1585,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         let expires_at = now + prefs.default_expiry_secs();
 
         let (secret_id, id_hash, ciphertext) =
-            match store_secret_params(secret_text, &runtime.encryption_key) {
+            match store_secret_params(secret_text, &encryption_key) {
                 Ok(v) => v,
                 Err(reason) => {
                     log_error("slash_encrypt_failed", json!({ "reason": reason }));
@@ -1581,8 +1649,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         let user_id = cmd.user_id;
         let team_id = cmd.team_id;
         let api_app_id = cmd.api_app_id;
-        let bot_token = runtime.bot_token;
-        let state = runtime.app_state;
+        let state = app_state;
         ctx.wait_until(async move {
             maybe_sync_app_telemetry(
                 &db,
@@ -1607,9 +1674,14 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                     &state,
                     &bot_token,
                     &user_id,
-                    &expected_command,
-                    None,
-                    upgrade_notice.as_ref(),
+                    HomeRefreshOptions {
+                        origin: &origin,
+                        command: &expected_command,
+                        is_admin,
+                        admin_restricted,
+                        status_banner: None,
+                        upgrade_notice: upgrade_notice.as_ref(),
+                    },
                 )
                 .await;
             }
@@ -1637,14 +1709,13 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         0,
         0,
     );
-    match open_modal(&runtime.bot_token, &cmd.trigger_id, &modal).await {
+    match open_modal(&bot_token, &cmd.trigger_id, &modal).await {
         Ok(oauth_scopes) => {
             if let Some(db) = db_opt {
-                let state = runtime.app_state;
+                let state = app_state;
                 let api_app_id = cmd.api_app_id;
                 let team_id = cmd.team_id;
                 let user_id = cmd.user_id;
-                let bot_token = runtime.bot_token;
                 let should_probe_home =
                     state.home_tab_enabled.is_none() && state.events_verified_at.is_none();
                 ctx.wait_until(async move {
@@ -1665,9 +1736,14 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                             &state,
                             &bot_token,
                             &user_id,
-                            &expected_command,
-                            None,
-                            upgrade_notice.as_ref(),
+                            HomeRefreshOptions {
+                                origin: &origin,
+                                command: &expected_command,
+                                is_admin,
+                                admin_restricted,
+                                status_banner: None,
+                                upgrade_notice: upgrade_notice.as_ref(),
+                            },
                         )
                         .await;
                     }
@@ -1682,7 +1758,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                 build_upgrade_url_if_admin(
                     env,
                     &origin,
-                    &runtime.encryption_key,
+                    &encryption_key,
                     &cmd.team_id,
                     &cmd.user_id,
                     now,
@@ -1691,7 +1767,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                 None
             };
             if let Some(db) = db_opt {
-                let state = runtime.app_state;
+                let state = app_state;
                 let api_app_id = cmd.api_app_id;
                 let team_id = cmd.team_id;
                 ctx.wait_until(async move {
@@ -1721,9 +1797,8 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
 }
 
 async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let db_opt = env.d1("DB").ok();
-    let runtime = match load_runtime_context(env, db_opt.as_ref()).await {
-        Ok(r) => r,
+    let (signing_secret, encryption_key) = match load_base_secrets(env) {
+        Ok(b) => b,
         Err(missing) => {
             log_warn("interactive_unconfigured", json!({ "missing": missing }));
             return json_status(
@@ -1742,7 +1817,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
         Err(BodyReadError::ReadFailed) => return Response::error("Bad Request", 400),
     };
 
-    if !verify_request_signature(req, &raw_body, &runtime.signing_secret) {
+    if !verify_request_signature(req, &raw_body, &signing_secret) {
         log_warn("interactive_invalid_signature", json!({}));
         return Response::error("Unauthorized", 401);
     }
@@ -1757,6 +1832,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
         Err(_) => return Response::error("Bad Request", 400),
     };
     let origin = request_origin(req);
+    let db_opt = env.d1("DB").ok();
+    let admin_csv = admin_user_ids_raw(env);
+    let admin_restricted = admin_csv.is_some();
 
     match payload {
         InteractionPayload::ViewSubmission {
@@ -1769,12 +1847,142 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 log_warn("view_submission_team_denied", json!({ "team_id": team.id }));
                 return Response::error("Forbidden", 403);
             }
+            if view.callback_id == API_TOKEN_CREATED_MODAL_CALLBACK_ID {
+                return Response::empty();
+            }
+
             let now = now_unix_secs();
+            let is_admin = is_admin_user(admin_csv.as_deref(), &user.id);
+
+            if matches!(
+                view.callback_id.as_str(),
+                API_TOKENS_MODAL_CALLBACK_ID | CREATE_API_TOKEN_MODAL_CALLBACK_ID
+            ) {
+                if !is_admin {
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        API_TOKEN_NAME_BLOCK_ID,
+                        "Only configured workspace admins can create API tokens.",
+                    )]));
+                }
+                let raw_name = view
+                    .get_text_value(API_TOKEN_NAME_BLOCK_ID, API_TOKEN_NAME_ACTION_ID)
+                    .unwrap_or_default();
+                let name = match validate_api_token_name(&raw_name) {
+                    Ok(n) => n,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        return Response::from_json(&build_modal_validation_errors(&[(
+                            API_TOKEN_NAME_BLOCK_ID,
+                            &msg,
+                        )]));
+                    }
+                };
+                let Some(db) = db_opt else {
+                    log_error("api_token_create_db_binding_missing", json!({}));
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        API_TOKEN_NAME_BLOCK_ID,
+                        "Database unavailable. Please try again.",
+                    )]));
+                };
+                let (Ok(id_bytes), Ok(tok_bytes)) = (
+                    random_bytes::<API_TOKEN_ID_RANDOM_LEN>(),
+                    random_bytes::<API_TOKEN_RANDOM_LEN>(),
+                ) else {
+                    log_error("api_token_create_rng_failed", json!({}));
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        API_TOKEN_NAME_BLOCK_ID,
+                        "Could not generate token. Please try again.",
+                    )]));
+                };
+                let token_id = encode_api_token_id(id_bytes);
+                let raw_token = encode_api_token(tok_bytes);
+                let token_hash = hash_api_token(&raw_token);
+                let token_prefix = api_token_prefix(&raw_token);
+
+                if let Err(err) =
+                    insert_api_token(&db, &token_id, &name, &token_hash, &token_prefix, now).await
+                {
+                    log_error(
+                        "api_token_create_db_insert_failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        API_TOKEN_NAME_BLOCK_ID,
+                        "Could not save API token. Please try again.",
+                    )]));
+                }
+
+                let endpoint = api_secrets_endpoint(&origin);
+                let created_view =
+                    build_api_token_created_modal(&token_id, &name, &raw_token, &endpoint);
+
+                if let Ok((bot_token, state)) =
+                    resolve_bot_context(env, Some(&db), &encryption_key).await
+                {
+                    let upgrade_notice = build_upgrade_notice_for_user(
+                        env,
+                        &origin,
+                        &encryption_key,
+                        &state,
+                        &team.id,
+                        &user.id,
+                        now,
+                    );
+                    let command = slack_command(env);
+                    let user_id = user.id;
+                    let team_id = team.id;
+                    ctx.wait_until(async move {
+                        maybe_sync_app_telemetry(
+                            &db,
+                            &state,
+                            api_app_id.as_deref(),
+                            Some(&team_id),
+                            None,
+                            None,
+                            None,
+                            now,
+                        )
+                        .await;
+                        refresh_app_home(
+                            &db,
+                            &state,
+                            &bot_token,
+                            &user_id,
+                            HomeRefreshOptions {
+                                origin: &origin,
+                                command: &command,
+                                is_admin,
+                                admin_restricted,
+                                status_banner: Some(":key: API token created."),
+                                upgrade_notice: upgrade_notice.as_ref(),
+                            },
+                        )
+                        .await;
+                    });
+                }
+
+                return Response::from_json(&build_modal_view_update_response(created_view));
+            }
+
+            let (bot_token, app_state) =
+                match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+                    Ok(ctx_vals) => ctx_vals,
+                    Err(missing) => {
+                        log_warn("interactive_unconfigured", json!({ "missing": missing }));
+                        return json_status(
+                            503,
+                            &json!({
+                                "error": "worker_unconfigured",
+                                "missing_secrets": missing,
+                            }),
+                        );
+                    }
+                };
             let upgrade_notice = build_upgrade_notice_for_user(
                 env,
                 &origin,
-                &runtime.encryption_key,
-                &runtime.app_state,
+                &encryption_key,
+                &app_state,
                 &team.id,
                 &user.id,
                 now,
@@ -1840,8 +2048,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     next_expiry_rev,
                     next_delivery_rev,
                 );
-                let bot_token = runtime.bot_token;
-                let state = runtime.app_state;
+                let state = app_state;
                 let command = slack_command(env);
                 let parent_view_id = meta.parent_view_id;
                 let user_id = user.id;
@@ -1873,9 +2080,14 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         &state,
                         &bot_token,
                         &user_id,
-                        &command,
-                        Some(":white_check_mark: Preferences saved."),
-                        upgrade_notice.as_ref(),
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            status_banner: Some(":white_check_mark: Preferences saved."),
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
                     )
                     .await;
                 });
@@ -1951,7 +2163,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             let (secret_id, id_hash, ciphertext) =
-                match store_secret_params(&secret_text, &runtime.encryption_key) {
+                match store_secret_params(&secret_text, &encryption_key) {
                     Ok(v) => v,
                     Err(reason) => {
                         log_error("modal_encrypt_failed", json!({ "reason": reason }));
@@ -1996,8 +2208,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 )]));
             }
 
-            let missing_dm_scopes =
-                !has_dm_alert_scopes(runtime.app_state.granted_scopes.as_deref());
+            let missing_dm_scopes = !has_dm_alert_scopes(app_state.granted_scopes.as_deref());
             let response_payload = if is_web_link {
                 let url = format!("{}/s#{secret_id}", origin.trim_end_matches('/'));
                 let admin_upgrade_url = upgrade_notice.as_ref().map(|n| n.upgrade_url.as_str());
@@ -2020,8 +2231,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 )
             };
             let response_url = meta.response_url;
-            let bot_token = runtime.bot_token;
-            let state = runtime.app_state;
+            let state = app_state;
             let command = slack_command(env);
             let user_id = user.id;
             let team_id = team.id;
@@ -2049,9 +2259,14 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         &state,
                         &bot_token,
                         &user_id,
-                        &command,
-                        None,
-                        upgrade_notice.as_ref(),
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            status_banner: None,
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
                     )
                     .await;
                 }
@@ -2082,11 +2297,182 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             let now = now_unix_secs();
+
+            // Zero-state fast paths: avoid reading `app_state` or resolving bot tokens.
+            match action.action_id.as_str() {
+                ACTION_DELETE_EPHEMERAL => {
+                    let Some(response_url) = response_url else {
+                        return Response::empty();
+                    };
+                    if validate_response_url(&response_url).is_err() {
+                        return Response::error("Bad Request", 400);
+                    }
+                    ctx.wait_until(async move {
+                        if let Err(err) =
+                            post_response_url(&response_url, &build_delete_original()).await
+                        {
+                            log_error(
+                                "delete_ephemeral_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    });
+                    return Response::empty();
+                }
+                ACTION_READ_SECRET => {
+                    let Some(response_url) = response_url else {
+                        return Response::empty();
+                    };
+                    if validate_response_url(&response_url).is_err() {
+                        return Response::error("Bad Request", 400);
+                    }
+                    let mut followup = match action.value.filter(|s| !s.is_empty()) {
+                        None => build_error_ephemeral(
+                            ":question: Secret not found",
+                            "This secret has already been retrieved or has expired.",
+                        ),
+                        Some(secret_id) => {
+                            let id_hash = hash_secret_id(&secret_id);
+                            match db_opt {
+                                None => {
+                                    log_error("read_db_binding_missing", json!({}));
+                                    build_error_ephemeral(
+                                        ":x: Sorry, an error occurred",
+                                        "Could not access storage.",
+                                    )
+                                }
+                                Some(db) => match take_secret_atomic(&db, &id_hash, "slack").await {
+                                    Err(err) => {
+                                        log_error(
+                                            "read_db_delete_failed",
+                                            json!({ "error": err.to_string() }),
+                                        );
+                                        build_error_ephemeral(
+                                            ":x: Sorry, an error occurred",
+                                            "An error occurred attempting to retrieve the secret.",
+                                        )
+                                    }
+                                    Ok(None) => build_error_ephemeral(
+                                        ":question: Secret not found",
+                                        "This secret has already been retrieved or has expired.",
+                                    ),
+                                    Ok(Some(row)) if row.expires_at <= now => {
+                                        build_error_ephemeral(
+                                            ":hourglass: Secret expired",
+                                            "This secret has expired and was deleted.",
+                                        )
+                                    }
+                                    Ok(Some(row)) => {
+                                        match decrypt_v1(
+                                            &row.ciphertext,
+                                            &secret_id,
+                                            &encryption_key,
+                                        ) {
+                                            Ok(plaintext) => {
+                                                build_revealed_secret_ephemeral(&plaintext)
+                                            }
+                                            Err(err) => {
+                                                log_error(
+                                                    "read_decrypt_failed",
+                                                    json!({ "error": err.to_string() }),
+                                                );
+                                                build_error_ephemeral(
+                                                    ":x: Sorry, an error occurred",
+                                                    "Could not decrypt this secret.",
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    };
+
+                    // Never overwrite the public channel envelope with a private reveal or error.
+                    followup["replace_original"] = json!(false);
+
+                    ctx.wait_until(async move {
+                        if let Err(err) = post_response_url(&response_url, &followup).await {
+                            log_error(
+                                "read_post_reveal_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                        if let Err(err) =
+                            post_response_url(&response_url, &build_delete_original()).await
+                        {
+                            log_error(
+                                "read_delete_original_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    });
+                    return Response::empty();
+                }
+                ACTION_REVOKE_SECRET => {
+                    let Some(response_url) = response_url else {
+                        return Response::empty();
+                    };
+                    if validate_response_url(&response_url).is_err() {
+                        return Response::error("Bad Request", 400);
+                    }
+                    let id_hash = action.value.unwrap_or_default();
+                    let revoked = if !is_valid_id_hash(&id_hash) {
+                        false
+                    } else {
+                        match db_opt {
+                            None => {
+                                log_error("revoke_db_binding_missing", json!({}));
+                                false
+                            }
+                            Some(db) => {
+                                match delete_secret_by_user(&db, &id_hash, &user.id).await {
+                                    Ok(deleted) => deleted,
+                                    Err(err) => {
+                                        log_error(
+                                            "revoke_db_delete_failed",
+                                            json!({ "error": err.to_string() }),
+                                        );
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    let payload = build_revoked_ephemeral(revoked);
+                    ctx.wait_until(async move {
+                        if let Err(err) = post_response_url(&response_url, &payload).await {
+                            log_error(
+                                "revoke_ephemeral_update_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    });
+                    return Response::empty();
+                }
+                _ => {}
+            }
+
+            let is_admin = is_admin_user(admin_csv.as_deref(), &user.id);
+            let (bot_token, app_state) =
+                match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+                    Ok(ctx_vals) => ctx_vals,
+                    Err(missing) => {
+                        log_warn("interactive_unconfigured", json!({ "missing": missing }));
+                        return json_status(
+                            503,
+                            &json!({
+                                "error": "worker_unconfigured",
+                                "missing_secrets": missing,
+                            }),
+                        );
+                    }
+                };
             let upgrade_notice = build_upgrade_notice_for_user(
                 env,
                 &origin,
-                &runtime.encryption_key,
-                &runtime.app_state,
+                &encryption_key,
+                &app_state,
                 &team.id,
                 &user.id,
                 now,
@@ -2129,10 +2515,223 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     parent_expiry_rev: meta.expiry_rev,
                     parent_delivery_rev: meta.delivery_rev,
                 };
-                let modal = build_preferences_modal(&prefs, &pref_meta, upgrade_notice.as_ref());
-                if let Err(err) = push_modal(&runtime.bot_token, &trigger_id, &modal).await {
+                let modal =
+                    build_preferences_modal(&prefs, &pref_meta, upgrade_notice.as_ref(), is_admin);
+                if let Err(err) = push_modal(&bot_token, &trigger_id, &modal).await {
                     log_error("push_modal_failed", json!({ "error": err.to_string() }));
                 }
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_OPEN_API_TOKENS_MODAL {
+                if !is_admin {
+                    return Response::empty();
+                }
+                let Some(trigger_id) = trigger_id.filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
+                let tokens = match db_opt.as_ref() {
+                    Some(db) => match list_active_api_tokens(db, MAX_UI_API_TOKENS).await {
+                        Ok(t) => t,
+                        Err(err) => {
+                            log_warn(
+                                "open_api_tokens_load_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                            Vec::new()
+                        }
+                    },
+                    None => Vec::new(),
+                };
+                let endpoint = api_secrets_endpoint(&origin);
+                let modal = build_api_tokens_modal(&tokens, &endpoint, admin_restricted, None);
+                if let Err(err) = push_modal(&bot_token, &trigger_id, &modal).await {
+                    log_error(
+                        "push_api_tokens_modal_failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                }
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_OPEN_CREATE_API_TOKEN_MODAL {
+                if !is_admin {
+                    return Response::empty();
+                }
+                let Some(trigger_id) = trigger_id.filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
+                let endpoint = api_secrets_endpoint(&origin);
+                let modal = build_create_api_token_modal(&endpoint);
+                if let Err(err) = open_modal(&bot_token, &trigger_id, &modal).await {
+                    log_error(
+                        "open_create_api_token_modal_failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                }
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_HOME_REVOKE_API_TOKEN {
+                if !is_admin {
+                    return Response::empty();
+                }
+                let token_id = action.value.unwrap_or_default();
+                let Some(db) = db_opt else {
+                    log_error("home_revoke_token_db_binding_missing", json!({}));
+                    return Response::empty();
+                };
+                let revoked = if !is_valid_api_token_id(&token_id) {
+                    false
+                } else {
+                    match revoke_api_token_by_id(&db, &token_id, now).await {
+                        Ok(updated) => updated,
+                        Err(err) => {
+                            log_error(
+                                "home_revoke_token_db_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                            false
+                        }
+                    }
+                };
+                let banner = if revoked {
+                    ":wastebasket: API token revoked."
+                } else {
+                    ":question: API token was already revoked."
+                };
+                let state = app_state;
+                let command = slack_command(env);
+                let user_id = user.id;
+                let team_id = team.id;
+                ctx.wait_until(async move {
+                    maybe_sync_app_telemetry(
+                        &db,
+                        &state,
+                        api_app_id.as_deref(),
+                        Some(&team_id),
+                        None,
+                        None,
+                        None,
+                        now,
+                    )
+                    .await;
+                    refresh_app_home(
+                        &db,
+                        &state,
+                        &bot_token,
+                        &user_id,
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            status_banner: Some(banner),
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
+                    )
+                    .await;
+                });
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_MODAL_REVOKE_API_TOKEN {
+                if !is_admin {
+                    return Response::empty();
+                }
+                let token_id = action.value.unwrap_or_default();
+                let Some(db) = db_opt else {
+                    log_error("modal_revoke_token_db_binding_missing", json!({}));
+                    return Response::empty();
+                };
+                let revoked = if !is_valid_api_token_id(&token_id) {
+                    false
+                } else {
+                    match revoke_api_token_by_id(&db, &token_id, now).await {
+                        Ok(updated) => updated,
+                        Err(err) => {
+                            log_error(
+                                "modal_revoke_token_db_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                            false
+                        }
+                    }
+                };
+                let banner = if revoked {
+                    ":wastebasket: API token revoked."
+                } else {
+                    ":question: API token was already revoked."
+                };
+                let view_id_opt = view
+                    .as_ref()
+                    .and_then(|v| v.id.clone())
+                    .filter(|s| !s.is_empty());
+                let view_hash_opt = view.and_then(|v| v.hash);
+                let state = app_state;
+                let command = slack_command(env);
+                let user_id = user.id;
+                let team_id = team.id;
+                ctx.wait_until(async move {
+                    maybe_sync_app_telemetry(
+                        &db,
+                        &state,
+                        api_app_id.as_deref(),
+                        Some(&team_id),
+                        None,
+                        None,
+                        None,
+                        now,
+                    )
+                    .await;
+                    if let Some(view_id) = view_id_opt {
+                        let tokens = match list_active_api_tokens(&db, MAX_UI_API_TOKENS).await {
+                            Ok(t) => t,
+                            Err(err) => {
+                                log_warn(
+                                    "modal_revoke_tokens_reload_failed",
+                                    json!({ "error": err.to_string() }),
+                                );
+                                Vec::new()
+                            }
+                        };
+                        let endpoint = api_secrets_endpoint(&origin);
+                        let updated_modal = build_api_tokens_modal(
+                            &tokens,
+                            &endpoint,
+                            admin_restricted,
+                            Some(banner),
+                        );
+                        if let Err(err) = update_modal(
+                            &bot_token,
+                            &view_id,
+                            view_hash_opt.as_deref(),
+                            &updated_modal,
+                        )
+                        .await
+                        {
+                            log_error(
+                                "modal_revoke_tokens_update_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    }
+                    refresh_app_home(
+                        &db,
+                        &state,
+                        &bot_token,
+                        &user_id,
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            status_banner: Some(banner),
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
+                    )
+                    .await;
+                });
                 return Response::empty();
             }
 
@@ -2175,8 +2774,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     return Response::empty();
                 }
 
-                let bot_token = runtime.bot_token;
-                let state = runtime.app_state;
+                let state = app_state;
                 let command = slack_command(env);
                 let user_id = user.id;
                 let team_id = team.id;
@@ -2197,9 +2795,14 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         &state,
                         &bot_token,
                         &user_id,
-                        &command,
-                        Some(":white_check_mark: Preferences saved."),
-                        upgrade_notice.as_ref(),
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            status_banner: Some(":white_check_mark: Preferences saved."),
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
                     )
                     .await;
                 });
@@ -2231,8 +2834,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 } else {
                     ":question: Link was already opened, revoked, or expired."
                 };
-                let bot_token = runtime.bot_token;
-                let state = runtime.app_state;
+                let state = app_state;
                 let command = slack_command(env);
                 let user_id = user.id;
                 let team_id = team.id;
@@ -2253,9 +2855,14 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         &state,
                         &bot_token,
                         &user_id,
-                        &command,
-                        Some(banner),
-                        upgrade_notice.as_ref(),
+                        HomeRefreshOptions {
+                            origin: &origin,
+                            command: &command,
+                            is_admin,
+                            admin_restricted,
+                            status_banner: Some(banner),
+                            upgrade_notice: upgrade_notice.as_ref(),
+                        },
                     )
                     .await;
                 });
@@ -2315,7 +2922,6 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     next_rev,
                     meta.delivery_rev,
                 );
-                let bot_token = runtime.bot_token;
                 let view_hash = view.hash;
                 ctx.wait_until(async move {
                     if let Err(err) =
@@ -2328,149 +2934,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 return Response::empty();
             }
 
-            let Some(response_url) = response_url else {
-                return Response::empty();
-            };
-            if validate_response_url(&response_url).is_err() {
-                return Response::error("Bad Request", 400);
-            }
-
-            match action.action_id.as_str() {
-                ACTION_READ_SECRET => {
-                    let mut followup = match action.value.filter(|s| !s.is_empty()) {
-                        None => build_error_ephemeral(
-                            ":question: Secret not found",
-                            "This secret has already been retrieved or has expired.",
-                        ),
-                        Some(secret_id) => {
-                            let id_hash = hash_secret_id(&secret_id);
-                            match db_opt {
-                                None => {
-                                    log_error("read_db_binding_missing", json!({}));
-                                    build_error_ephemeral(
-                                        ":x: Sorry, an error occurred",
-                                        "Could not access storage.",
-                                    )
-                                }
-                                Some(db) => match take_secret_atomic(&db, &id_hash, "slack").await {
-                                    Err(err) => {
-                                        log_error(
-                                            "read_db_delete_failed",
-                                            json!({ "error": err.to_string() }),
-                                        );
-                                        build_error_ephemeral(
-                                            ":x: Sorry, an error occurred",
-                                            "An error occurred attempting to retrieve the secret.",
-                                        )
-                                    }
-                                    Ok(None) => build_error_ephemeral(
-                                        ":question: Secret not found",
-                                        "This secret has already been retrieved or has expired.",
-                                    ),
-                                    Ok(Some(row)) if row.expires_at <= now => {
-                                        build_error_ephemeral(
-                                            ":hourglass: Secret expired",
-                                            "This secret has expired and was deleted.",
-                                        )
-                                    }
-                                    Ok(Some(row)) => {
-                                        match decrypt_v1(
-                                            &row.ciphertext,
-                                            &secret_id,
-                                            &runtime.encryption_key,
-                                        ) {
-                                            Ok(plaintext) => {
-                                                build_revealed_secret_ephemeral(&plaintext)
-                                            }
-                                            Err(err) => {
-                                                log_error(
-                                                    "read_decrypt_failed",
-                                                    json!({ "error": err.to_string() }),
-                                                );
-                                                build_error_ephemeral(
-                                                    ":x: Sorry, an error occurred",
-                                                    "Could not decrypt this secret.",
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                            }
-                        }
-                    };
-
-                    // Never overwrite the public channel envelope with a private reveal or error.
-                    followup["replace_original"] = json!(false);
-
-                    ctx.wait_until(async move {
-                        if let Err(err) = post_response_url(&response_url, &followup).await {
-                            log_error(
-                                "read_post_reveal_failed",
-                                json!({ "error": err.to_string() }),
-                            );
-                        }
-                        if let Err(err) =
-                            post_response_url(&response_url, &build_delete_original()).await
-                        {
-                            log_error(
-                                "read_delete_original_failed",
-                                json!({ "error": err.to_string() }),
-                            );
-                        }
-                    });
-
-                    Response::empty()
-                }
-                ACTION_REVOKE_SECRET => {
-                    let id_hash = action.value.unwrap_or_default();
-                    let revoked = if !is_valid_id_hash(&id_hash) {
-                        false
-                    } else {
-                        match db_opt {
-                            None => {
-                                log_error("revoke_db_binding_missing", json!({}));
-                                false
-                            }
-                            Some(db) => {
-                                match delete_secret_by_user(&db, &id_hash, &user.id).await {
-                                    Ok(deleted) => deleted,
-                                    Err(err) => {
-                                        log_error(
-                                            "revoke_db_delete_failed",
-                                            json!({ "error": err.to_string() }),
-                                        );
-                                        false
-                                    }
-                                }
-                            }
-                        }
-                    };
-                    let payload = build_revoked_ephemeral(revoked);
-                    ctx.wait_until(async move {
-                        if let Err(err) = post_response_url(&response_url, &payload).await {
-                            log_error(
-                                "revoke_ephemeral_update_failed",
-                                json!({ "error": err.to_string() }),
-                            );
-                        }
-                    });
-                    Response::empty()
-                }
-                ACTION_DELETE_EPHEMERAL => {
-                    ctx.wait_until(async move {
-                        if let Err(err) =
-                            post_response_url(&response_url, &build_delete_original()).await
-                        {
-                            log_error(
-                                "delete_ephemeral_failed",
-                                json!({ "error": err.to_string() }),
-                            );
-                        }
-                    });
-                    Response::empty()
-                }
-                _ => Response::empty(),
-            }
+            Response::empty()
         }
     }
 }
@@ -2526,16 +2990,22 @@ async fn authenticate_api_request(
         }
     };
 
-    if let Ok(touch_db) = env.d1("DB") {
-        let tid = token.token_id.clone();
-        ctx.wait_until(async move {
-            if let Err(err) = touch_api_token_last_used(&touch_db, &tid, now).await {
-                log_warn(
-                    "api_token_touch_failed",
-                    json!({ "token_id": tid, "error": err.to_string() }),
-                );
-            }
-        });
+    let should_touch = token
+        .last_used_at
+        .map(|ts| now.saturating_sub(ts) >= API_TOKEN_LAST_USED_MIN_INTERVAL_SECS)
+        .unwrap_or(true);
+    if should_touch {
+        if let Ok(touch_db) = env.d1("DB") {
+            let tid = token.token_id.clone();
+            ctx.wait_until(async move {
+                if let Err(err) = touch_api_token_last_used(&touch_db, &tid, now).await {
+                    log_warn(
+                        "api_token_touch_failed",
+                        json!({ "token_id": tid, "error": err.to_string() }),
+                    );
+                }
+            });
+        }
     }
 
     Ok(token)
@@ -2592,9 +3062,8 @@ fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
 }
 
 async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let db_opt = env.d1("DB").ok();
-    let runtime = match load_runtime_context(env, db_opt.as_ref()).await {
-        Ok(r) => r,
+    let (_, encryption_key) = match load_base_secrets(env) {
+        Ok(b) => b,
         Err(missing) => {
             log_warn("api_unconfigured", json!({ "missing": missing }));
             return json_status(
@@ -2652,83 +3121,97 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         }
     };
 
-    let target_channel = match validated.target {
-        DeliveryTarget::WebLink => {
-            let (secret_id, id_hash, ciphertext) =
-                match store_secret_params(&validated.secret, &runtime.encryption_key) {
-                    Ok(v) => v,
-                    Err(reason) => {
-                        log_error(
-                            "api_encrypt_failed",
-                            json!({ "token_id": token.token_id, "reason": reason }),
-                        );
-                        return json_status(
-                            500,
-                            &json!({ "ok": false, "error": "encrypt_failed" }),
-                        );
-                    }
-                };
+    let db_opt = env.d1("DB").ok();
 
-            let Some(db) = db_opt else {
-                log_error("api_db_binding_missing", json!({}));
-                return json_status(
-                    503,
-                    &json!({ "ok": false, "error": "database_unavailable" }),
-                );
+    if matches!(validated.target, DeliveryTarget::WebLink) {
+        let (secret_id, id_hash, ciphertext) =
+            match store_secret_params(&validated.secret, &encryption_key) {
+                Ok(v) => v,
+                Err(reason) => {
+                    log_error(
+                        "api_encrypt_failed",
+                        json!({ "token_id": token.token_id, "reason": reason }),
+                    );
+                    return json_status(500, &json!({ "ok": false, "error": "encrypt_failed" }));
+                }
             };
 
-            if let Err(err) = insert_secret(
-                &db,
-                NewSecretRow {
-                    id_hash: &id_hash,
-                    ciphertext: &ciphertext,
-                    expires_at: validated.expires_at,
-                    created_at: now,
-                    delivery_mode: "web",
-                    label: validated.label.as_deref(),
-                    created_by_token_id: Some(&token.token_id),
-                    created_by_user_id: None,
-                    notify_on_open: false,
-                },
-            )
-            .await
-            {
-                log_error(
-                    "api_db_insert_failed",
-                    json!({ "token_id": token.token_id, "error": err.to_string() }),
-                );
-                return json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
-            }
-
-            let url = format!(
-                "{}/s#{secret_id}",
-                request_origin(req).trim_end_matches('/')
+        let Some(db) = db_opt else {
+            log_error("api_db_binding_missing", json!({}));
+            return json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
             );
-            return no_store_json_status(
-                201,
+        };
+
+        if let Err(err) = insert_secret(
+            &db,
+            NewSecretRow {
+                id_hash: &id_hash,
+                ciphertext: &ciphertext,
+                expires_at: validated.expires_at,
+                created_at: now,
+                delivery_mode: "web",
+                label: validated.label.as_deref(),
+                created_by_token_id: Some(&token.token_id),
+                created_by_user_id: None,
+                notify_on_open: false,
+            },
+        )
+        .await
+        {
+            log_error(
+                "api_db_insert_failed",
+                json!({ "token_id": token.token_id, "error": err.to_string() }),
+            );
+            return json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
+        }
+
+        let url = format!(
+            "{}/s#{secret_id}",
+            request_origin(req).trim_end_matches('/')
+        );
+        return no_store_json_status(
+            201,
+            &json!({
+                "ok": true,
+                "id_hash": id_hash,
+                "url": url,
+                "expires_at": validated.expires_at,
+            }),
+        );
+    }
+
+    let (bot_token, _) = match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+        Ok(ctx_vals) => ctx_vals,
+        Err(missing) => {
+            log_warn("api_unconfigured", json!({ "missing": missing }));
+            return json_status(
+                503,
                 &json!({
-                    "ok": true,
-                    "id_hash": id_hash,
-                    "url": url,
-                    "expires_at": validated.expires_at,
+                    "ok": false,
+                    "error": "worker_unconfigured",
+                    "missing_secrets": missing,
                 }),
             );
         }
+    };
+
+    let target_channel = match validated.target {
+        DeliveryTarget::WebLink => unreachable!("handled above"),
         DeliveryTarget::Channel(channel_id) => channel_id,
-        DeliveryTarget::User(user_id) => {
-            match open_dm_channel(&runtime.bot_token, &user_id).await {
-                Ok(dm_id) => dm_id,
-                Err(err) => {
-                    log_error(
-                        "api_open_dm_failed",
-                        json!({ "token_id": token.token_id, "error": err.to_string() }),
-                    );
-                    return map_slack_api_error(&err);
-                }
+        DeliveryTarget::User(user_id) => match open_dm_channel(&bot_token, &user_id).await {
+            Ok(dm_id) => dm_id,
+            Err(err) => {
+                log_error(
+                    "api_open_dm_failed",
+                    json!({ "token_id": token.token_id, "error": err.to_string() }),
+                );
+                return map_slack_api_error(&err);
             }
-        }
+        },
         DeliveryTarget::Email(email) => {
-            let user_id = match lookup_user_by_email(&runtime.bot_token, &email).await {
+            let user_id = match lookup_user_by_email(&bot_token, &email).await {
                 Ok(uid) => uid,
                 Err(err) => {
                     log_error(
@@ -2738,7 +3221,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
                     return map_slack_api_error(&err);
                 }
             };
-            match open_dm_channel(&runtime.bot_token, &user_id).await {
+            match open_dm_channel(&bot_token, &user_id).await {
                 Ok(dm_id) => dm_id,
                 Err(err) => {
                     log_error(
@@ -2752,7 +3235,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
     };
 
     let (secret_id, id_hash, ciphertext) =
-        match store_secret_params(&validated.secret, &runtime.encryption_key) {
+        match store_secret_params(&validated.secret, &encryption_key) {
             Ok(v) => v,
             Err(reason) => {
                 log_error(
@@ -2802,7 +3285,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         validated.expires_at,
     );
 
-    match post_chat_message(&runtime.bot_token, &message).await {
+    match post_chat_message(&bot_token, &message).await {
         Ok((posted_channel, ts)) => json_status(
             201,
             &json!({
@@ -2936,9 +3419,8 @@ async fn handle_web_secret_status(env: &Env, id_hash: &str) -> Result<Response> 
 }
 
 async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let db_opt = env.d1("DB").ok();
-    let runtime = match load_runtime_context(env, db_opt.as_ref()).await {
-        Ok(r) => r,
+    let (_, encryption_key) = match load_base_secrets(env) {
+        Ok(b) => b,
         Err(missing) => {
             log_warn("web_reveal_unconfigured", json!({ "missing": missing }));
             return no_store_json_status(
@@ -2980,7 +3462,7 @@ async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -
         return no_store_json_status(400, &json!({ "ok": false, "error": "invalid_secret_id" }));
     }
 
-    let Some(db) = db_opt else {
+    let Some(db) = env.d1("DB").ok() else {
         log_error("web_reveal_db_binding_missing", json!({}));
         return no_store_json_status(
             503,
@@ -3009,7 +3491,7 @@ async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -
         return no_store_json_status(404, &json!({ "ok": false, "error": "secret_expired" }));
     }
 
-    let plaintext = match decrypt_v1(&row.ciphertext, secret_id, &runtime.encryption_key) {
+    let plaintext = match decrypt_v1(&row.ciphertext, secret_id, &encryption_key) {
         Ok(p) => p,
         Err(err) => {
             log_error(
@@ -3022,28 +3504,29 @@ async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -
 
     if row.notify_on_open != 0 {
         if let Some(uid) = row.created_by_user_id.filter(|s| !s.is_empty()) {
-            let bot_token = runtime.bot_token;
-            let notif_label = row.label.clone();
-            ctx.wait_until(async move {
-                match open_dm_channel(&bot_token, &uid).await {
-                    Ok(dm_id) => {
-                        let msg =
-                            build_web_opened_notification(&dm_id, notif_label.as_deref(), now);
-                        if let Err(err) = post_chat_message(&bot_token, &msg).await {
+            if let Ok((bot_token, _)) = resolve_bot_context(env, Some(&db), &encryption_key).await {
+                let notif_label = row.label.clone();
+                ctx.wait_until(async move {
+                    match open_dm_channel(&bot_token, &uid).await {
+                        Ok(dm_id) => {
+                            let msg =
+                                build_web_opened_notification(&dm_id, notif_label.as_deref(), now);
+                            if let Err(err) = post_chat_message(&bot_token, &msg).await {
+                                log_warn(
+                                    "web_open_notify_post_failed",
+                                    json!({ "error": err.to_string() }),
+                                );
+                            }
+                        }
+                        Err(err) => {
                             log_warn(
-                                "web_open_notify_post_failed",
+                                "web_open_notify_dm_failed",
                                 json!({ "error": err.to_string() }),
                             );
                         }
                     }
-                    Err(err) => {
-                        log_warn(
-                            "web_open_notify_dm_failed",
-                            json!({ "error": err.to_string() }),
-                        );
-                    }
-                }
-            });
+                });
+            }
         }
     }
 

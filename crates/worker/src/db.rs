@@ -1,4 +1,4 @@
-use secretmessage_core::{ActiveWebSecretSummary, UserPreferences};
+use secretmessage_core::{ActiveApiTokenSummary, ActiveWebSecretSummary, UserPreferences};
 use serde::{Deserialize, Deserializer};
 use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
@@ -46,6 +46,19 @@ pub struct WebSecretStatusRow {
 pub struct ActiveApiToken {
     pub token_id: String,
     pub name: String,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ActiveApiTokenRow {
+    token_id: String,
+    name: String,
+    token_prefix: String,
+    #[serde(deserialize_with = "deserialize_unix_ts")]
+    created_at: i64,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    last_used_at: Option<i64>,
 }
 
 pub struct NewSecretRow<'a> {
@@ -239,10 +252,77 @@ pub async fn find_active_api_token(
     db: &D1Database,
     token_hash: &str,
 ) -> Result<Option<ActiveApiToken>> {
-    db.prepare("SELECT token_id, name FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL")
-        .bind(&[JsValue::from_str(token_hash)])?
-        .first::<ActiveApiToken>(None)
-        .await
+    db.prepare(
+        "SELECT token_id, name, last_used_at FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL",
+    )
+    .bind(&[JsValue::from_str(token_hash)])?
+    .first::<ActiveApiToken>(None)
+    .await
+}
+
+pub async fn insert_api_token(
+    db: &D1Database,
+    token_id: &str,
+    name: &str,
+    token_hash: &str,
+    token_prefix: &str,
+    created_at: i64,
+) -> Result<()> {
+    db.prepare(
+        "INSERT INTO api_tokens (token_id, name, token_hash, token_prefix, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(&[
+        JsValue::from_str(token_id),
+        JsValue::from_str(name),
+        JsValue::from_str(token_hash),
+        JsValue::from_str(token_prefix),
+        JsValue::from_f64(created_at as f64),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+pub async fn list_active_api_tokens(
+    db: &D1Database,
+    limit: usize,
+) -> Result<Vec<ActiveApiTokenSummary>> {
+    let rows = db
+        .prepare(
+            "SELECT token_id, name, token_prefix, created_at, last_used_at FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT ?1",
+        )
+        .bind(&[JsValue::from_f64(limit as f64)])?
+        .all()
+        .await?
+        .results::<ActiveApiTokenRow>()?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| ActiveApiTokenSummary {
+            token_id: r.token_id,
+            name: r.name,
+            token_prefix: r.token_prefix,
+            created_at: r.created_at,
+            last_used_at: r.last_used_at,
+        })
+        .collect())
+}
+
+pub async fn revoke_api_token_by_id(
+    db: &D1Database,
+    token_id: &str,
+    revoked_at: i64,
+) -> Result<bool> {
+    let result = db
+        .prepare("UPDATE api_tokens SET revoked_at = ?1 WHERE token_id = ?2 AND revoked_at IS NULL")
+        .bind(&[
+            JsValue::from_f64(revoked_at as f64),
+            JsValue::from_str(token_id),
+        ])?
+        .run()
+        .await?;
+    let changes = result.meta()?.and_then(|meta| meta.changes).unwrap_or(0);
+    Ok(changes > 0)
 }
 
 pub async fn touch_api_token_last_used(
