@@ -177,7 +177,7 @@ pub fn render_setup_page(
 
     <div class="card">
       <h2>1. Create Your Slack App</h2>
-      <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> (<code>/slash</code>, <code>/interactive</code>, and <code>/events</code> for App Home) and slash command <code>{esc_cmd}</code> (includes <code>commands</code> plus REST API delivery scopes <code>chat:write</code>, <code>im:write</code>, and <code>users:read.email</code>).</p>
+      <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> (<code>/slash</code>, <code>/interactive</code>, and <code>/events</code> for App Home) and slash command <code>{esc_cmd}</code> (includes <code>commands</code> plus REST API delivery scopes <code>chat:write</code>, <code>im:write</code>, <code>users:read</code>, and <code>users:read.email</code>).</p>
       <p><a class="btn" href="{esc_link}" target="_blank" rel="noopener noreferrer">Create Slack App from Manifest</a></p>
       <p class="muted">After creating the app, click <strong>Install to Workspace</strong> → <strong>Allow</strong>.</p>
       <div class="icon-row">
@@ -625,6 +625,7 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
 </head>
 <body>
   <main>
+    {banner_html}
     <div class="card">
       <div class="brand">
         <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
@@ -645,7 +646,6 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
       </div>
     </div>
 
-    {banner_html}
     {step1_card}
     {step2_card}
   </main>

@@ -1358,12 +1358,18 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
             let origin = request_origin(req);
             let command = slack_command(env);
             let user_id_opt = event.user.filter(|s| !s.is_empty());
+            let is_home_opened =
+                event.event_type == "app_home_opened" && event.tab.as_deref() == Some("home");
+            let mut effective_state = runtime.app_state.clone();
+            if is_home_opened {
+                effective_state.home_tab_enabled = Some(true);
+            }
             let notice = user_id_opt.as_deref().and_then(|uid| {
                 build_upgrade_notice_for_user(
                     env,
                     &origin,
                     &runtime.encryption_key,
-                    &runtime.app_state,
+                    &effective_state,
                     &team_id,
                     uid,
                     now,
@@ -1373,8 +1379,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
             if let Some(db) = db_opt {
                 let bot_token = runtime.bot_token;
                 let state = runtime.app_state;
-                let is_home_opened =
-                    event.event_type == "app_home_opened" && event.tab.as_deref() == Some("home");
+                let home_enabled_telemetry = if is_home_opened { Some(true) } else { None };
                 ctx.wait_until(async move {
                     maybe_sync_app_telemetry(
                         &db,
@@ -1382,7 +1387,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                         api_app_id.as_deref(),
                         Some(&team_id),
                         None,
-                        None,
+                        home_enabled_telemetry,
                         Some(now),
                         now,
                     )
@@ -1391,7 +1396,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                         if let Some(user_id) = user_id_opt {
                             refresh_app_home(
                                 &db,
-                                &state,
+                                &effective_state,
                                 &bot_token,
                                 &user_id,
                                 &command,
@@ -2544,7 +2549,7 @@ fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
                 "ok": false,
                 "error": "slack_missing_scope",
                 "needed_scope": err.needed_scope,
-                "message": "Slack bot token is missing a required scope. Add chat:write, im:write, and users:read.email under OAuth & Permissions, reinstall to your workspace, and update SLACK_BOT_TOKEN if rotated.",
+                "message": "Slack bot token is missing a required scope. Add chat:write, im:write, users:read, and users:read.email under OAuth & Permissions, reinstall to your workspace, and update SLACK_BOT_TOKEN if rotated.",
             }),
         );
     }

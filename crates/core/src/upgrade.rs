@@ -4,8 +4,13 @@ use url::form_urlencoded::Serializer;
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub const REQUIRED_BOT_SCOPES: &[&str] =
-    &["commands", "chat:write", "im:write", "users:read.email"];
+pub const REQUIRED_BOT_SCOPES: &[&str] = &[
+    "commands",
+    "chat:write",
+    "im:write",
+    "users:read",
+    "users:read.email",
+];
 pub const UPGRADE_TOKEN_TTL_SECS: i64 = 1_800;
 pub const OAUTH_STATE_TTL_SECS: i64 = 600;
 
@@ -52,7 +57,9 @@ impl UpgradeEvaluation {
         if self.missing_scopes.contains(&"im:write") {
             out.push("Opening DMs for REST API user/email delivery and link-opened alerts");
         }
-        if self.missing_scopes.contains(&"users:read.email") {
+        if self.missing_scopes.contains(&"users:read")
+            || self.missing_scopes.contains(&"users:read.email")
+        {
             out.push("REST API delivery by email address");
         }
         if self.home_tab_disabled {
@@ -427,11 +434,11 @@ mod tests {
         );
         assert_eq!(
             missing_required_scopes(Some("commands")),
-            vec!["chat:write", "im:write", "users:read.email"]
+            vec!["chat:write", "im:write", "users:read", "users:read.email"]
         );
         assert!(missing_required_scopes(None).is_empty());
         assert!(missing_required_scopes(Some(
-            "commands,chat:write,im:write,users:read.email,channels:read"
+            "commands,chat:write,im:write,users:read,users:read.email,channels:read"
         ))
         .is_empty());
 
@@ -453,12 +460,13 @@ mod tests {
         let summary = missing.short_slack_summary();
         assert!(summary.contains("`chat:write`"));
         assert!(summary.contains("`im:write`"));
+        assert!(summary.contains("`users:read`"));
         assert!(summary.contains("`users:read.email`"));
         assert!(summary.contains("App Home disabled"));
         assert_eq!(missing.affected_features().len(), 4);
 
         let ok = evaluate_upgrade(
-            Some("commands,chat:write,im:write,users:read.email"),
+            Some("commands,chat:write,im:write,users:read,users:read.email"),
             Some(true),
         );
         assert!(!ok.needs_upgrade());
@@ -518,7 +526,8 @@ mod tests {
         assert!(url.contains("client_id=123.456"));
         assert!(url.contains("team=T0BC"));
         assert!(url.contains("state=state_val"));
-        assert!(url.contains("commands%2Cchat%3Awrite%2Cim%3Awrite%2Cusers%3Aread.email"));
+        assert!(url
+            .contains("commands%2Cchat%3Awrite%2Cim%3Awrite%2Cusers%3Aread%2Cusers%3Aread.email"));
 
         assert_eq!(
             slack_app_manifest_url(Some("T0BCJDZ8Q"), Some("A0D0S3AL1CP")),

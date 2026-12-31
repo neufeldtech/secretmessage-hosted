@@ -45,6 +45,7 @@ oauth_config:
       - commands
       - chat:write
       - im:write
+      - users:read
       - users:read.email
 settings:
   event_subscriptions:
@@ -162,6 +163,7 @@ mod tests {
         assert!(yaml.contains("- commands"));
         assert!(yaml.contains("- chat:write"));
         assert!(yaml.contains("- im:write"));
+        assert!(yaml.contains("- users:read\n"));
         assert!(yaml.contains("- users:read.email"));
         assert!(!yaml.contains("workflow.steps:execute"));
     }

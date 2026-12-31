@@ -82,7 +82,7 @@ Tell the human to open:
 ```text
 <WORKER_URL>/setup
 ```
-That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, `<WORKER_URL>/events` (App Home + `app_home_opened`), and bot scopes `commands`, `chat:write`, `im:write`, and `users:read.email`.
+That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, `<WORKER_URL>/events` (App Home + `app_home_opened`), and bot scopes `commands`, `chat:write`, `im:write`, `users:read`, and `users:read.email`.
 
 Ask the human to:
 1. Click **Create Slack App from Manifest** → select their Slack workspace → click **Create**.

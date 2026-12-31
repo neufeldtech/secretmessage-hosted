@@ -429,7 +429,7 @@ pub async fn save_config_refresh_token(
 
 pub async fn record_manifest_synced(db: &D1Database, now_unix: i64) -> Result<()> {
     db.prepare(
-        "INSERT INTO app_state (id, manifest_synced_at, updated_at) VALUES (1, ?1, ?1) ON CONFLICT(id) DO UPDATE SET manifest_synced_at = excluded.manifest_synced_at, updated_at = excluded.updated_at",
+        "INSERT INTO app_state (id, manifest_synced_at, home_tab_enabled, updated_at) VALUES (1, ?1, 1, ?1) ON CONFLICT(id) DO UPDATE SET manifest_synced_at = excluded.manifest_synced_at, home_tab_enabled = 1, updated_at = excluded.updated_at",
     )
     .bind(&[JsValue::from_f64(now_unix as f64)])?
     .run()
