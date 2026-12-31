@@ -6,6 +6,7 @@ use url::Url;
 
 pub const MAX_API_LABEL_CHARS: usize = 140;
 pub const MAX_API_TOKEN_NAME_CHARS: usize = 80;
+pub const MAX_CHANNEL_NAME_CHARS: usize = 80;
 pub const MAX_API_TOKEN_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +66,7 @@ pub enum ApiValidationError {
         "Provide only one delivery target among 'channel', 'user', 'email', and 'link': true."
     )]
     MultipleTargets,
-    #[error("Field 'channel' must be a Slack channel ID starting with 'C' or 'G'.")]
+    #[error("Field 'channel' must be a Slack channel ID starting with 'C' or 'G' (recommended) or a lowercase channel name (e.g. '#ops-alerts').")]
     InvalidChannel,
     #[error("Field 'user' must be a Slack user ID starting with 'U' or 'W'.")]
     InvalidUser,
@@ -132,6 +133,23 @@ fn is_slack_id(value: &str, allowed_prefixes: &[char]) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
+fn normalize_channel_target(value: &str) -> Option<String> {
+    if is_slack_id(value, &['C', 'G']) {
+        return Some(value.to_string());
+    }
+    let name = value.strip_prefix('#').unwrap_or(value);
+    if !(1..=MAX_CHANNEL_NAME_CHARS).contains(&name.len()) {
+        return None;
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(format!("#{name}"))
+}
+
 fn is_valid_email(value: &str) -> bool {
     if value.len() > 254
         || value
@@ -190,10 +208,9 @@ pub fn validate_create_secret_request(
     let target = match (channel, user, email, web_link) {
         (None, None, None, false) => return Err(ApiValidationError::MissingTarget),
         (Some(c), None, None, false) => {
-            if !is_slack_id(&c, &['C', 'G']) {
-                return Err(ApiValidationError::InvalidChannel);
-            }
-            DeliveryTarget::Channel(c)
+            let normalized =
+                normalize_channel_target(&c).ok_or(ApiValidationError::InvalidChannel)?;
+            DeliveryTarget::Channel(normalized)
         }
         (None, Some(u), None, false) => {
             if !is_slack_id(&u, &['U', 'W']) {
@@ -356,18 +373,47 @@ mod tests {
             DeliveryTarget::Email("alex@example.com".into())
         );
 
-        // User or DM IDs cannot be passed in `channel`.
-        let mut smuggle_u = base_req();
-        smuggle_u.channel = Some("U0123ABCD".into());
+        // Plain lowercase channel names are normalized with a leading `#`.
+        let mut named_hash = base_req();
+        named_hash.channel = Some("#ops-alerts".into());
         assert_eq!(
-            validate_create_secret_request(smuggle_u, NOW).unwrap_err(),
-            ApiValidationError::InvalidChannel
+            validate_create_secret_request(named_hash, NOW)
+                .unwrap()
+                .target,
+            DeliveryTarget::Channel("#ops-alerts".into())
         );
 
-        let mut smuggle_d = base_req();
-        smuggle_d.channel = Some("D0123ABCD".into());
+        let mut named_bare = base_req();
+        named_bare.channel = Some("ops_alerts".into());
         assert_eq!(
-            validate_create_secret_request(smuggle_d, NOW).unwrap_err(),
+            validate_create_secret_request(named_bare, NOW)
+                .unwrap()
+                .target,
+            DeliveryTarget::Channel("#ops_alerts".into())
+        );
+
+        // User or DM IDs and malformed channel names are rejected.
+        for bad in [
+            "U0123ABCD",
+            "D0123ABCD",
+            "@alice",
+            "#Upper",
+            "##double",
+            "#",
+            "has space",
+        ] {
+            let mut req = base_req();
+            req.channel = Some(bad.into());
+            assert_eq!(
+                validate_create_secret_request(req, NOW).unwrap_err(),
+                ApiValidationError::InvalidChannel,
+                "expected {bad:?} to be rejected"
+            );
+        }
+        let mut too_long_name = base_req();
+        too_long_name.channel = Some("a".repeat(MAX_CHANNEL_NAME_CHARS + 1));
+        assert_eq!(
+            validate_create_secret_request(too_long_name, NOW).unwrap_err(),
             ApiValidationError::InvalidChannel
         );
 
