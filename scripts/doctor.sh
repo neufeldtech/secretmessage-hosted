@@ -102,16 +102,39 @@ if [ -n "${SLACK_BOT_TOKEN:-}" ]; then
   console.log(`OK=${d.ok === true ? "true" : "false"}`);
   console.log(`TEAM=${d.team || ""}`);
   console.log(`TEAM_ID=${d.team_id || ""}`);
+  console.log(`BOT_ID=${d.bot_id || ""}`);
   console.log(`ERR=${d.error || ""}`);
   ')"
   AUTH_OK="$(printf '%s\n' "${AUTH_OUT}" | sed -n 's/^OK=//p')"
   TEAM_NAME="$(printf '%s\n' "${AUTH_OUT}" | sed -n 's/^TEAM=//p')"
   TEAM_ID="$(printf '%s\n' "${AUTH_OUT}" | sed -n 's/^TEAM_ID=//p')"
+  BOT_ID="$(printf '%s\n' "${AUTH_OUT}" | sed -n 's/^BOT_ID=//p')"
   AUTH_ERR="$(printf '%s\n' "${AUTH_OUT}" | sed -n 's/^ERR=//p')"
 
   if [ "${AUTH_OK}" = "true" ]; then
     echo "    OK: Connected to Slack workspace '${TEAM_NAME}' (${TEAM_ID})."
     echo "    TIP: Optionally pin ALLOWED_TEAM_ID=${TEAM_ID} in wrangler.local.jsonc vars."
+    if [ -n "${BOT_ID}" ]; then
+      BOT_JSON="$(curl -fsS -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" "https://slack.com/api/bots.info?bot=${BOT_ID}" 2>/dev/null || true)"
+      ICON_STATUS="$(printf '%s' "${BOT_JSON}" | node -e '
+      const fs = require("fs");
+      try {
+        const d = JSON.parse(fs.readFileSync(0, "utf8"));
+        if (d.ok !== true || !d.bot || !d.bot.icons) process.exit(0);
+        const url = d.bot.icons.image_72 || d.bot.icons.image_48 || d.bot.icons.image_36 || "";
+        if (!url) process.exit(0);
+        const host = new URL(url).hostname;
+        if (host === "avatars.slack-edge.com") console.log("custom");
+        else if (host === "a.slack-edge.com") console.log("default");
+      } catch {}
+      ' || true)"
+      if [ "${ICON_STATUS}" = "custom" ]; then
+        echo "    OK: Custom Slack app icon detected."
+      elif [ "${ICON_STATUS}" = "default" ]; then
+        echo "    TIP: Slack app is still using the default robot icon."
+        echo "         Download ${WORKER_URL}/logo.png?download=1 and upload under Basic Information → Display Information → App Icon & Preview."
+      fi
+    fi
   else
     echo "    FAIL: Slack auth.test failed: ${AUTH_ERR}" >&2
     FAILURES=$((FAILURES + 1))

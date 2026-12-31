@@ -1,4 +1,6 @@
-use secretmessage_core::{build_lookup_by_email_url, encode_form_pairs, validate_response_url};
+use secretmessage_core::{
+    build_bots_info_url, build_lookup_by_email_url, encode_form_pairs, validate_response_url,
+};
 use serde_json::{json, Value};
 use std::fmt;
 use worker::{Error, Fetch, Headers, Method, Request, RequestInit, Result};
@@ -33,7 +35,14 @@ struct SlackApiResponse {
 #[derive(Debug, Clone)]
 pub struct AuthTestResult {
     pub team_id: String,
+    pub bot_id: Option<String>,
     pub oauth_scopes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BotInfoResult {
+    pub app_id: Option<String>,
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -340,7 +349,7 @@ pub async fn publish_home_view(
         .map(|resp| resp.oauth_scopes)
 }
 
-/// Checks the active bot token via `auth.test` and returns `team_id` + `x-oauth-scopes`.
+/// Checks the active bot token via `auth.test` and returns `team_id`, `bot_id`, and `x-oauth-scopes`.
 pub async fn auth_test(bot_token: &str) -> std::result::Result<AuthTestResult, SlackApiError> {
     let resp = slack_api_post("auth.test", AUTH_TEST_URL, bot_token, &json!({})).await?;
     let team_id = resp
@@ -349,10 +358,72 @@ pub async fn auth_test(bot_token: &str) -> std::result::Result<AuthTestResult, S
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let bot_id = resp
+        .body
+        .get("bot_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     Ok(AuthTestResult {
         team_id,
+        bot_id,
         oauth_scopes: resp.oauth_scopes,
     })
+}
+
+/// Fetches bot metadata (`app_id`, icon URL) via `bots.info` (requires `users:read`).
+pub async fn get_bot_info(
+    bot_token: &str,
+    bot_id: &str,
+) -> std::result::Result<BotInfoResult, SlackApiError> {
+    let url = build_bots_info_url(bot_id);
+    let headers = Headers::new();
+    let _ = headers.set("Authorization", &format!("Bearer {bot_token}"));
+
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get).with_headers(headers);
+
+    let req = Request::new_with_init(&url, &init).map_err(|_| SlackApiError {
+        status: 0,
+        code: "request_build_failed".to_string(),
+        needed_scope: None,
+        detail: Some("failed to construct bots.info request".to_string()),
+        oauth_scopes: None,
+    })?;
+    let mut resp = Fetch::Request(req)
+        .send()
+        .await
+        .map_err(|_| SlackApiError {
+            status: 0,
+            code: "network_error".to_string(),
+            needed_scope: None,
+            detail: Some("failed to send bots.info request".to_string()),
+            oauth_scopes: None,
+        })?;
+    let status = resp.status_code();
+    let oauth_scopes = resp
+        .headers()
+        .get("x-oauth-scopes")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    let text = resp.text().await.unwrap_or_default();
+    let parsed = parse_slack_api_response("bots.info", status, &text, oauth_scopes)?;
+    let bot = parsed.body.get("bot");
+    let app_id = bot
+        .and_then(|b| b.get("app_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let icons = bot.and_then(|b| b.get("icons"));
+    let icon_url = ["image_72", "image_48", "image_36"].iter().find_map(|key| {
+        icons
+            .and_then(|i| i.get(*key))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    });
+    Ok(BotInfoResult { app_id, icon_url })
 }
 
 /// Exchanges an OAuth v2 authorization code for a single-workspace bot token.

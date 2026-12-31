@@ -8,11 +8,11 @@ use crate::slack_models::{
     ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_SELECT,
     ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE,
     ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR,
-    ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_TOKENS_MODAL,
-    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
-    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
-    API_TOKEN_CREATED_MODAL_CALLBACK_ID, CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID,
-    PREFERENCES_MODAL_CALLBACK_ID,
+    ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_APP_SETTINGS,
+    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_LOGO_DOWNLOAD, ACTION_OPEN_PREFERENCES,
+    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
+    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -110,6 +110,9 @@ pub struct AppHomeDoctorSummary {
     pub live_auth_ok: Option<bool>,
     pub latest_release: Option<String>,
     pub update_available: bool,
+    pub custom_icon_set: Option<bool>,
+    pub logo_download_url: String,
+    pub display_settings_url: String,
 }
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
@@ -999,6 +1002,13 @@ pub fn build_app_home_view(
             (false, true) => "Manifest Sync",
             (false, false) => "manual upgrades",
         };
+        let icon_line = match doc.custom_icon_set {
+            Some(true) => "• *App icon:* Custom logo uploaded",
+            Some(false) => {
+                "• *App icon:* :warning: Default Slack robot — download the PNG & upload under Basic Information → Display Information"
+            }
+            None => "• *App icon:* Not checked yet (tap Run Doctor)",
+        };
 
         blocks.push(json!({ "type": "divider" }));
         blocks.push(json!({
@@ -1006,7 +1016,7 @@ pub fn build_app_home_view(
             "text": {
                 "type": "mrkdwn",
                 "text": format!(
-                    "*App health (Doctor)*\n{version_line}\n{scopes_line}\n{events_line}{home_line}\n• *Bot token:* {token_label}{auth_suffix}\n• *Hardening:* {team_label} · {admin_label} · {phone_label}"
+                    "*App health (Doctor)*\n{version_line}\n{scopes_line}\n{events_line}{home_line}\n{icon_line}\n• *Bot token:* {token_label}{auth_suffix}\n• *Hardening:* {team_label} · {admin_label} · {phone_label}"
                 )
             },
             "accessory": {
@@ -1020,6 +1030,36 @@ pub fn build_app_home_view(
                 "value": "doctor"
             }
         }));
+        if doc.custom_icon_set != Some(true)
+            && !doc.logo_download_url.is_empty()
+            && !doc.display_settings_url.is_empty()
+        {
+            blocks.push(json!({
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "action_id": ACTION_OPEN_LOGO_DOWNLOAD,
+                        "text": {
+                            "type": "plain_text",
+                            "text": "Download Logo PNG",
+                            "emoji": true
+                        },
+                        "url": doc.logo_download_url
+                    },
+                    {
+                        "type": "button",
+                        "action_id": ACTION_OPEN_APP_SETTINGS,
+                        "text": {
+                            "type": "plain_text",
+                            "text": "Open Display Settings",
+                            "emoji": true
+                        },
+                        "url": doc.display_settings_url
+                    }
+                ]
+            }));
+        }
     }
 
     blocks.push(json!({
@@ -1785,7 +1825,7 @@ mod tests {
             created_at: 1_798_000_000,
             last_used_at: Some(1_798_100_000),
         }];
-        let doctor = AppHomeDoctorSummary {
+        let mut doctor = AppHomeDoctorSummary {
             scopes_granted: 5,
             scopes_required: 5,
             missing_scopes: vec![],
@@ -1799,6 +1839,10 @@ mod tests {
             live_auth_ok: Some(true),
             latest_release: Some("v0.4.0".to_string()),
             update_available: true,
+            custom_icon_set: Some(false),
+            logo_download_url: "https://example.workers.dev/logo.png?download=1".to_string(),
+            display_settings_url: "https://app.slack.com/app-settings/T123/A123/general"
+                .to_string(),
         };
         let admin_home = build_app_home_view(
             &prefs,
@@ -1812,7 +1856,7 @@ mod tests {
             "/secret",
             None,
             None,
-            "0.3.1",
+            "0.3.2",
         );
         let admin_serialized = serde_json::to_string(&admin_home["blocks"]).unwrap();
         assert!(admin_serialized.contains(ACTION_OPEN_CREATE_API_TOKEN_MODAL));
@@ -1828,6 +1872,29 @@ mod tests {
         assert!(admin_serialized.contains("available"));
         assert!(admin_serialized.contains("auth.test` OK"));
         assert!(admin_serialized.contains("Event Subscriptions → Retry → Save"));
+        assert!(admin_serialized.contains("Default Slack robot"));
+        assert!(admin_serialized.contains(ACTION_OPEN_LOGO_DOWNLOAD));
+        assert!(admin_serialized.contains(ACTION_OPEN_APP_SETTINGS));
+
+        doctor.custom_icon_set = Some(true);
+        let custom_icon_home = build_app_home_view(
+            &prefs,
+            &links,
+            Some(AppHomeApiTokens {
+                tokens: &tokens,
+                api_endpoint: "https://example.workers.dev/api/v1/secrets",
+                admin_restricted: true,
+            }),
+            Some(&doctor),
+            "/secret",
+            None,
+            None,
+            "0.3.2",
+        );
+        let custom_serialized = serde_json::to_string(&custom_icon_home["blocks"]).unwrap();
+        assert!(custom_serialized.contains("Custom logo uploaded"));
+        assert!(!custom_serialized.contains(ACTION_OPEN_LOGO_DOWNLOAD));
+        assert!(!custom_serialized.contains(ACTION_OPEN_APP_SETTINGS));
     }
 
     #[test]

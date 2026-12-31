@@ -343,6 +343,30 @@ pub fn slack_app_manifest_url(team_id: Option<&str>, app_id: Option<&str>) -> St
     }
 }
 
+pub fn slack_app_general_url(team_id: Option<&str>, app_id: Option<&str>) -> String {
+    match (
+        team_id.map(str::trim).filter(|s| is_valid_slack_team_id(s)),
+        app_id.map(str::trim).filter(|s| is_valid_slack_app_id(s)),
+    ) {
+        (Some(tid), Some(aid)) => {
+            format!("https://app.slack.com/app-settings/{tid}/{aid}/general")
+        }
+        (None, Some(aid)) => format!("https://api.slack.com/apps/{aid}/general"),
+        _ => "https://api.slack.com/apps".to_string(),
+    }
+}
+
+/// Classifies a Slack `bots.info` icon URL as custom (`Some(true)`), default robot (`Some(false)`),
+/// or unknown (`None`).
+pub fn classify_slack_bot_icon_url(icon_url: &str) -> Option<bool> {
+    let parsed = url::Url::parse(icon_url.trim()).ok()?;
+    match parsed.host_str()? {
+        "avatars.slack-edge.com" => Some(true),
+        "a.slack-edge.com" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn slack_app_oauth_url(team_id: Option<&str>, app_id: Option<&str>) -> String {
     match (
         team_id.map(str::trim).filter(|s| is_valid_slack_team_id(s)),
@@ -580,6 +604,35 @@ mod tests {
             Some("https://slack.com/app_redirect?app=A0123ABCD")
         );
         assert_eq!(slack_app_redirect_url(None), None);
+
+        assert_eq!(
+            slack_app_general_url(Some("T0BCJDZ8Q"), Some("A0D0S3AL1CP")),
+            "https://app.slack.com/app-settings/T0BCJDZ8Q/A0D0S3AL1CP/general"
+        );
+        assert_eq!(
+            slack_app_general_url(None, Some("A0123ABCD")),
+            "https://api.slack.com/apps/A0123ABCD/general"
+        );
+        assert_eq!(
+            slack_app_general_url(Some("bad/team"), Some("bad/app")),
+            "https://api.slack.com/apps"
+        );
+
+        assert_eq!(
+            classify_slack_bot_icon_url("https://avatars.slack-edge.com/2026-12-31/123_72.png"),
+            Some(true)
+        );
+        assert_eq!(
+            classify_slack_bot_icon_url(
+                "https://a.slack-edge.com/80588/img/plugins/app/bot_72.png"
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            classify_slack_bot_icon_url("https://example.com/custom.png"),
+            None
+        );
+        assert_eq!(classify_slack_bot_icon_url("not-a-url"), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub struct HomePageModel<'a> {
     pub live_auth_ok: Option<bool>,
     pub latest_release: Option<&'a str>,
     pub update_available: bool,
+    pub custom_icon_set: Option<bool>,
 }
 
 pub struct UpgradePageModel<'a> {
@@ -164,6 +165,18 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         }
     };
 
+    let icon_line = match (model.live_checked, model.custom_icon_set) {
+        (true, Some(true)) => {
+            r#"<li class="ok"><strong>App icon:</strong> Custom logo uploaded</li>"#
+        }
+        (true, Some(false)) => {
+            r#"<li class="warn"><strong>App icon:</strong> Still using Slack's default robot — <a href="/logo.png?download=1">Download Logo PNG</a>, then upload under <strong>Basic Information → Display Information → App Icon &amp; Preview</strong> in <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">Slack App Settings</a></li>"#
+        }
+        _ => {
+            r#"<li class="muted"><strong>App icon:</strong> Slack manifests can't set an icon automatically — <a href="/logo.png?download=1">Download Logo PNG</a> · run Doctor Check to verify</li>"#
+        }
+    };
+
     let team_label = if model.team_pinned {
         r#"<span class="ok">pinned</span>"#
     } else {
@@ -255,6 +268,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         {secret_items}
         {scopes_line}
         {home_events_line}
+        {icon_line}
         <li><strong>Workspace hardening:</strong> <code>ALLOWED_TEAM_ID</code> {team_label} · <code>ADMIN_USER_IDS</code> {admin_label}</li>
         <li><strong>Mobile upgrades:</strong> {upgrade_mode}</li>
       </ul>
@@ -338,7 +352,7 @@ pub fn render_setup_page(
       <p><a class="btn" href="{esc_link}" target="_blank" rel="noopener noreferrer">Create Slack App from Manifest</a></p>
       <p class="muted">After creating the app, click <strong>Install to Workspace</strong> → <strong>Allow</strong>.</p>
       <div class="icon-row">
-        <a class="btn-secondary" href="/logo.png" download="secretmessage-icon.png">Download Slack App Icon (PNG)</a>
+        <a class="btn-secondary" href="/logo.png?download=1" download="secretmessage-icon.png">Download Slack App Icon (PNG)</a>
         <span class="muted" style="font-size:0.85rem;">Slack manifests can't set an icon URL automatically — upload this PNG under <strong>Basic Information → Display Information → App Icon &amp; Preview</strong> (background color <code>#5E3EA8</code> is already set).</span>
       </div>
       <details>

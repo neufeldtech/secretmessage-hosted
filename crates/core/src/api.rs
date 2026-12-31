@@ -305,6 +305,13 @@ pub fn build_lookup_by_email_url(email: &str) -> String {
     .to_string()
 }
 
+/// Builds Slack's `bots.info` URL with safe query-parameter encoding.
+pub fn build_bots_info_url(bot_id: &str) -> String {
+    Url::parse_with_params("https://slack.com/api/bots.info", &[("bot", bot_id)])
+        .expect("static Slack API URL is valid")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +519,10 @@ mod tests {
         assert_eq!(
             url,
             "https://slack.com/api/users.lookupByEmail?email=alice%2Bops%40example.com"
+        );
+        assert_eq!(
+            build_bots_info_url("B0123ABCD"),
+            "https://slack.com/api/bots.info?bot=B0123ABCD"
         );
     }
 

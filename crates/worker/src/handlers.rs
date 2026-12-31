@@ -17,9 +17,10 @@ use crate::html::{
     render_web_reveal_page, HomePageModel, UpgradePageModel,
 };
 use crate::slack_http::{
-    auth_test, exchange_oauth_v2_code, fetch_latest_github_release_tag, lookup_user_by_email,
-    open_dm_channel, open_modal, post_chat_message, post_response_url, publish_home_view,
-    push_modal, rotate_config_token, update_app_manifest, update_modal, SlackApiError,
+    auth_test, exchange_oauth_v2_code, fetch_latest_github_release_tag, get_bot_info,
+    lookup_user_by_email, open_dm_channel, open_modal, post_chat_message, post_response_url,
+    publish_home_view, push_modal, rotate_config_token, update_app_manifest, update_modal,
+    SlackApiError,
 };
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
@@ -36,30 +37,31 @@ use secretmessage_core::{
     build_modal_validation_errors, build_modal_view_update_response, build_oauth_authorize_url,
     build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
     build_secret_envelope, build_token_reconnect_ephemeral, build_web_link_ephemeral,
-    build_web_opened_notification, decrypt_token_v1, decrypt_v1, default_expiry, encode_api_token,
-    encode_api_token_id, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
-    expiry_preset_secs, extract_bearer_token, extract_cookie, extract_interaction_payload,
-    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_admin_user, is_newer_version,
-    is_same_origin_post, is_valid_api_token_id, is_valid_id_hash, is_valid_secret_id,
-    is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset, normalize_scopes_csv,
-    parse_form_param, parse_scopes_csv, parse_slack_event, parse_slash_command,
-    render_slack_manifest_json, sign_oauth_state, sign_upgrade_token, validate_api_token_name,
-    validate_create_secret_request, validate_expiry_timestamp, validate_label,
-    validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_token,
-    AppHomeApiTokens, AppHomeDoctorSummary, CreateSecretRequest, DeliveryTarget,
-    InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice,
-    UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
+    build_web_opened_notification, classify_slack_bot_icon_url, decrypt_token_v1, decrypt_v1,
+    default_expiry, encode_api_token, encode_api_token_id, encode_secret_id, encrypt_token_v1,
+    encrypt_v1, evaluate_upgrade, expiry_preset_secs, extract_bearer_token, extract_cookie,
+    extract_interaction_payload, has_dm_alert_scopes, hash_api_token, hash_secret_id,
+    is_admin_user, is_newer_version, is_same_origin_post, is_valid_api_token_id, is_valid_id_hash,
+    is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset,
+    normalize_scopes_csv, parse_form_param, parse_scopes_csv, parse_slack_event,
+    parse_slash_command, render_slack_manifest_json, sign_oauth_state, sign_upgrade_token,
+    slack_app_general_url, validate_api_token_name, validate_create_secret_request,
+    validate_expiry_timestamp, validate_label, validate_response_url, verify_oauth_state,
+    verify_slack_signature, verify_upgrade_token, AppHomeApiTokens, AppHomeDoctorSummary,
+    CreateSecretRequest, DeliveryTarget, InteractionPayload, ModalMetadata,
+    PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice, UserPreferences,
+    ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
     ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
     ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN,
     ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
-    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_PREFERENCES,
-    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_ID_RANDOM_LEN,
-    API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN,
-    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS,
-    MODAL_CALLBACK_ID, NONCE_LEN, OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID,
-    REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT,
-    TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
+    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_APP_SETTINGS, ACTION_OPEN_CREATE_API_TOKEN_MODAL,
+    ACTION_OPEN_LOGO_DOWNLOAD, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
+    API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_ID_RANDOM_LEN, API_TOKEN_NAME_ACTION_ID,
+    API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN, CREATE_API_TOKEN_MODAL_CALLBACK_ID,
+    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS, MODAL_CALLBACK_ID, NONCE_LEN,
+    OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID, REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN,
+    TOKEN_PURPOSE_SLACK_BOT, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
 };
 use serde_json::{json, Value};
 use worker::{Context, D1Database, Env, Method, Request, Response, Result};
@@ -140,9 +142,10 @@ async fn probe_db_and_app_state(db: Option<&D1Database>) -> (bool, AppState) {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct HomeDoctorFlags {
     team_pinned: bool,
+    pinned_team_id: Option<String>,
     admin_restricted: bool,
     oauth_configured: bool,
     manifest_sync_configured: bool,
@@ -154,8 +157,10 @@ fn build_home_doctor_flags(
     state: &AppState,
     token_source: Option<&'static str>,
 ) -> HomeDoctorFlags {
+    let pinned_team_id = allowed_team_id(env);
     HomeDoctorFlags {
-        team_pinned: allowed_team_id(env).is_some(),
+        team_pinned: pinned_team_id.is_some(),
+        pinned_team_id,
         admin_restricted: admin_user_ids_raw(env).is_some(),
         oauth_configured: oauth_configured(env),
         manifest_sync_configured: state.config_refresh_token_enc.is_some()
@@ -429,13 +434,19 @@ fn svg_asset(body: &str) -> Result<Response> {
     Ok(resp)
 }
 
-fn png_asset(bytes: &[u8]) -> Result<Response> {
+fn png_asset(bytes: &[u8], download_filename: Option<&str>) -> Result<Response> {
     let mut resp = Response::from_bytes(bytes.to_vec())?;
     let _ = resp.headers_mut().set("Content-Type", "image/png");
     let _ = resp
         .headers_mut()
         .set("Cache-Control", "public, max-age=86400");
     let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
+    if let Some(name) = download_filename {
+        let _ = resp.headers_mut().set(
+            "Content-Disposition",
+            &format!("attachment; filename=\"{name}\""),
+        );
+    }
     Ok(resp)
 }
 
@@ -504,8 +515,15 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
         (Method::Get, "/oauth/callback") => handle_oauth_callback(&req, &env, &ctx).await,
         (Method::Get, "/health") => handle_health(&env).await,
         (Method::Get, "/logo.svg") => svg_asset(LOGO_SVG),
-        (Method::Get, "/logo.png") => png_asset(LOGO_PNG),
-        (Method::Get, "/favicon.ico") => png_asset(LOGO_PNG),
+        (Method::Get, "/logo.png") => {
+            let dl = if query_param(&req, "download").as_deref() == Some("1") {
+                Some("secretmessage-icon.png")
+            } else {
+                None
+            };
+            png_asset(LOGO_PNG, dl)
+        }
+        (Method::Get, "/favicon.ico") => png_asset(LOGO_PNG, None),
         (Method::Get, "/s") => handle_web_reveal_page().await,
         (Method::Get, p) if p.starts_with("/api/s/status/") => {
             let id_hash = &p["/api/s/status/".len()..];
@@ -532,6 +550,7 @@ struct HomeRefreshOptions<'a> {
     doctor_flags: HomeDoctorFlags,
     live_auth_ok: Option<bool>,
     latest_release: Option<&'a str>,
+    custom_icon_set: Option<bool>,
     status_banner: Option<&'a str>,
     upgrade_notice: Option<&'a UpgradeNotice>,
 }
@@ -547,18 +566,29 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
         .and_then(|(_, key)| resolve_bot_token(env, &key, &state));
 
     let mut live_auth_ok = None;
+    let mut custom_icon_set = None;
     let mut latest_release: Option<String> = None;
     if live_check {
         if let Some((ref tok, _)) = resolved_token {
             match auth_test(tok).await {
                 Ok(res) => {
                     live_auth_ok = Some(true);
+                    let mut discovered_app_id = None;
+                    if let Some(ref bot_id) = res.bot_id {
+                        if let Ok(info) = get_bot_info(tok, bot_id).await {
+                            custom_icon_set = info
+                                .icon_url
+                                .as_deref()
+                                .and_then(classify_slack_bot_icon_url);
+                            discovered_app_id = info.app_id;
+                        }
+                    }
                     if let Some(db) = db_opt.as_ref() {
                         let now = now_unix_secs();
                         maybe_sync_app_telemetry(
                             db,
                             &state,
-                            None,
+                            discovered_app_id.as_deref(),
                             Some(&res.team_id),
                             res.oauth_scopes.as_deref(),
                             None,
@@ -572,6 +602,9 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
                     }
                     if state.team_id.is_none() && !res.team_id.is_empty() {
                         state.team_id = Some(res.team_id);
+                    }
+                    if state.app_id.is_none() && discovered_app_id.is_some() {
+                        state.app_id = discovered_app_id;
                     }
                 }
                 Err(err) => {
@@ -630,6 +663,7 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
         live_auth_ok,
         latest_release: latest_release.as_deref(),
         update_available,
+        custom_icon_set,
     };
     no_store_html_page(render_home_page(&model), None, &[])
 }
@@ -1315,6 +1349,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
                     doctor_flags,
                     live_auth_ok: None,
                     latest_release: None,
+                    custom_icon_set: None,
                     status_banner: Some(
                         ":white_check_mark: App reinstalled with updated permissions.",
                     ),
@@ -1417,6 +1452,15 @@ async fn refresh_app_home(
             live_auth_ok: opts.live_auth_ok,
             latest_release: opts.latest_release.map(ToOwned::to_owned),
             update_available,
+            custom_icon_set: opts.custom_icon_set,
+            logo_download_url: format!("{}/logo.png?download=1", opts.origin.trim_end_matches('/')),
+            display_settings_url: slack_app_general_url(
+                opts.doctor_flags
+                    .pinned_team_id
+                    .as_deref()
+                    .or(state.team_id.as_deref()),
+                state.app_id.as_deref(),
+            ),
         })
     } else {
         None
@@ -1600,6 +1644,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                                     doctor_flags,
                                     live_auth_ok: None,
                                     latest_release: None,
+                                    custom_icon_set: None,
                                     status_banner: None,
                                     upgrade_notice: notice.as_ref(),
                                 },
@@ -1834,6 +1879,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                         doctor_flags,
                         live_auth_ok: None,
                         latest_release: None,
+                        custom_icon_set: None,
                         status_banner: None,
                         upgrade_notice: upgrade_notice.as_ref(),
                     },
@@ -1899,6 +1945,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                                 doctor_flags,
                                 live_auth_ok: None,
                                 latest_release: None,
+                                custom_icon_set: None,
                                 status_banner: None,
                                 upgrade_notice: upgrade_notice.as_ref(),
                             },
@@ -2116,6 +2163,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                                 doctor_flags,
                                 live_auth_ok: None,
                                 latest_release: None,
+                                custom_icon_set: None,
                                 status_banner: Some(":key: API token created."),
                                 upgrade_notice: upgrade_notice.as_ref(),
                             },
@@ -2253,6 +2301,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok: None,
                             latest_release: None,
+                            custom_icon_set: None,
                             status_banner: Some(":white_check_mark: Preferences saved."),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2435,6 +2484,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok: None,
                             latest_release: None,
+                            custom_icon_set: None,
                             status_banner: None,
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2463,7 +2513,10 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 return Response::empty();
             };
 
-            if action.action_id == ACTION_OPEN_UPGRADE_URL {
+            if matches!(
+                action.action_id.as_str(),
+                ACTION_OPEN_UPGRADE_URL | ACTION_OPEN_LOGO_DOWNLOAD | ACTION_OPEN_APP_SETTINGS
+            ) {
                 return Response::empty();
             }
 
@@ -2802,6 +2855,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok: None,
                             latest_release: None,
+                            custom_icon_set: None,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2905,6 +2959,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok: None,
                             latest_release: None,
+                            custom_icon_set: None,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -2982,6 +3037,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok: None,
                             latest_release: None,
+                            custom_icon_set: None,
                             status_banner: Some(":white_check_mark: Preferences saved."),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -3004,12 +3060,23 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 let user_id = user.id;
                 let team_id = team.id;
                 ctx.wait_until(async move {
+                    let mut custom_icon_set = None;
                     let live_auth_ok = match auth_test(&bot_token).await {
                         Ok(res) => {
+                            let mut discovered_app_id = None;
+                            if let Some(ref bot_id) = res.bot_id {
+                                if let Ok(info) = get_bot_info(&bot_token, bot_id).await {
+                                    custom_icon_set = info
+                                        .icon_url
+                                        .as_deref()
+                                        .and_then(classify_slack_bot_icon_url);
+                                    discovered_app_id = info.app_id;
+                                }
+                            }
                             maybe_sync_app_telemetry(
                                 &db,
                                 &state,
-                                api_app_id.as_deref(),
+                                api_app_id.as_deref().or(discovered_app_id.as_deref()),
                                 Some(&res.team_id),
                                 res.oauth_scopes.as_deref(),
                                 None,
@@ -3022,6 +3089,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             }
                             if state.team_id.is_none() && !res.team_id.is_empty() {
                                 state.team_id = Some(res.team_id);
+                            }
+                            if state.app_id.is_none() && discovered_app_id.is_some() {
+                                state.app_id = discovered_app_id;
                             }
                             Some(true)
                         }
@@ -3053,6 +3123,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     let all_ok = live_auth_ok == Some(true)
                         && !eval.needs_upgrade()
                         && state.events_verified_at.is_some()
+                        && custom_icon_set != Some(false)
                         && !update_available;
                     let banner = if all_ok {
                         ":white_check_mark: Doctor check passed."
@@ -3072,6 +3143,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok,
                             latest_release: latest_release.as_deref(),
+                            custom_icon_set,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
@@ -3135,6 +3207,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             doctor_flags,
                             live_auth_ok: None,
                             latest_release: None,
+                            custom_icon_set: None,
                             status_banner: Some(banner),
                             upgrade_notice: upgrade_notice.as_ref(),
                         },
