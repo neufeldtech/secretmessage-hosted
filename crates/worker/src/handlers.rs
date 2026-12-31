@@ -35,10 +35,10 @@ use secretmessage_core::{
     build_web_link_ephemeral, build_web_opened_notification, decrypt_token_v1, decrypt_v1,
     default_expiry, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
     expiry_preset_secs, extract_bearer_token, extract_cookie, extract_interaction_payload,
-    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_valid_id_hash, is_valid_secret_id,
-    is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset, normalize_scopes_csv,
-    parse_form_param, parse_scopes_csv, parse_slack_event, parse_slash_command,
-    render_slack_manifest_json, sign_oauth_state, sign_upgrade_token,
+    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_same_origin_post, is_valid_id_hash,
+    is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset,
+    normalize_scopes_csv, parse_form_param, parse_scopes_csv, parse_slack_event,
+    parse_slash_command, render_slack_manifest_json, sign_oauth_state, sign_upgrade_token,
     validate_create_secret_request, validate_expiry_timestamp, validate_label,
     validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_token,
     CreateSecretRequest, DeliveryTarget, InteractionPayload, ModalMetadata,
@@ -266,7 +266,7 @@ fn no_store_html_page(
     let mut resp = Response::from_html(body)?;
     let headers = resp.headers_mut();
     let _ = headers.set("X-Content-Type-Options", "nosniff");
-    let _ = headers.set("Referrer-Policy", "no-referrer");
+    let _ = headers.set("Referrer-Policy", "same-origin");
     let _ = headers.set("Cache-Control", "no-store");
     let _ = headers.set("X-Robots-Tag", "noindex, nofollow");
     let csp = match script_nonce {
@@ -750,19 +750,24 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
         Err(_) => return Response::error("Service Unavailable", 503),
     };
     if verify_upgrade_session_cookie(req, env, &encryption_key, now).is_none() {
+        log_warn(
+            "sync_manifest_forbidden",
+            json!({ "reason": "invalid_session" }),
+        );
         return Response::error("Forbidden", 403);
     }
 
-    if let Ok(Some(sfs)) = req.headers().get("sec-fetch-site") {
-        let sfs = sfs.trim().to_ascii_lowercase();
-        if sfs != "same-origin" {
-            return Response::error("Forbidden", 403);
-        }
-    }
-    if let Ok(Some(hdr_origin)) = req.headers().get("origin") {
-        if hdr_origin.trim().trim_end_matches('/') != origin.trim_end_matches('/') {
-            return Response::error("Forbidden", 403);
-        }
+    let sfs = req.headers().get("sec-fetch-site").ok().flatten();
+    let hdr_origin = req.headers().get("origin").ok().flatten();
+    if !is_same_origin_post(&origin, sfs.as_deref(), hdr_origin.as_deref()) {
+        log_warn(
+            "sync_manifest_forbidden",
+            json!({
+                "reason": "origin_check_failed",
+                "sec_fetch_site": sfs,
+            }),
+        );
+        return Response::error("Forbidden", 403);
     }
 
     let raw_body = match read_body_capped(req, MAX_FORM_BODY_BYTES).await {

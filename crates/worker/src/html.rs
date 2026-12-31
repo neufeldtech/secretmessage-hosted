@@ -571,6 +571,7 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
         r#"<div class="card">
       <h2>2. Reinstall to Workspace</h2>
       <p>Approve the updated permissions directly in Slack. Your refreshed bot token is automatically encrypted (AES-256-GCM) and saved in D1 — no CLI or laptop required.</p>
+      <p class="muted" style="font-size:0.88rem;">Complete Step 1 first if you haven't synced the latest manifest yet (Slack requires the <code>/oauth/callback</code> redirect URL to be saved before reinstalling).</p>
       <p style="margin-top:0.85rem;"><a class="btn" href="/oauth/install">Reinstall to Slack</a></p>
     </div>"#.to_string()
     } else if model.oauth_configured {

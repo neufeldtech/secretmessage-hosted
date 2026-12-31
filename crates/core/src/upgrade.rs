@@ -370,6 +370,33 @@ pub fn parse_form_param(form_body: &str, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
+/// Verifies a browser same-origin POST using Fetch Metadata (`Sec-Fetch-Site`) and `Origin`.
+///
+/// Allows `Origin: null` ONLY when `Sec-Fetch-Site: same-origin` is explicitly present
+/// (browsers send `Origin: null` for same-origin form POSTs from `Referrer-Policy: no-referrer` pages).
+/// Rejects cross-site requests and requests with neither a matching `Origin` nor `Sec-Fetch-Site: same-origin`.
+pub fn is_same_origin_post(
+    expected_origin: &str,
+    sec_fetch_site: Option<&str>,
+    origin_header: Option<&str>,
+) -> bool {
+    let expected = expected_origin.trim().trim_end_matches('/');
+    if expected.is_empty() {
+        return false;
+    }
+    let sfs = sec_fetch_site.map(|s| s.trim().to_ascii_lowercase());
+    let sfs_is_same_origin = match sfs.as_deref() {
+        Some("same-origin") => true,
+        Some(_) => return false,
+        None => false,
+    };
+    match origin_header.map(|o| o.trim().trim_end_matches('/')) {
+        Some(hdr) if hdr.eq_ignore_ascii_case("null") => sfs_is_same_origin,
+        Some(hdr) => hdr == expected,
+        None => sfs_is_same_origin,
+    }
+}
+
 /// Extracts a named cookie value from an HTTP `Cookie` header.
 pub fn extract_cookie<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
     for part in cookie_header.split(';') {
@@ -529,5 +556,38 @@ mod tests {
         );
         assert_eq!(extract_cookie(hdr, "missing"), None);
         assert_eq!(extract_cookie("empty=", "empty"), None);
+    }
+
+    #[test]
+    fn verifies_same_origin_post_headers() {
+        let expected = "https://secretmessage.example.workers.dev";
+        assert!(is_same_origin_post(
+            expected,
+            Some("same-origin"),
+            Some("null")
+        ));
+        assert!(is_same_origin_post(
+            expected,
+            Some("same-origin"),
+            Some(expected)
+        ));
+        assert!(is_same_origin_post(expected, None, Some(expected)));
+        assert!(!is_same_origin_post(
+            expected,
+            Some("cross-site"),
+            Some("null")
+        ));
+        assert!(!is_same_origin_post(expected, None, Some("null")));
+        assert!(!is_same_origin_post(
+            expected,
+            Some("cross-site"),
+            Some("https://evil.example")
+        ));
+        assert!(!is_same_origin_post(
+            expected,
+            Some("same-origin"),
+            Some("https://evil.example")
+        ));
+        assert!(!is_same_origin_post(expected, None, None));
     }
 }
