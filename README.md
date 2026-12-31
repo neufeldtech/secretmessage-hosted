@@ -2,7 +2,7 @@
 
 Send one-time, self-destructing secret messages in Slack — rewritten in **Rust**, running natively on **Cloudflare Workers + D1**, and designed to run comfortably on the **Cloudflare Workers Free plan**.
 
-> **1 Worker → 1 Slack Workspace.** No OAuth flow, no Slack tokens stored in D1, minimal single `commands` bot scope, and split-key AES-256-GCM encryption with atomic burn-on-read.
+> **1 Worker → 1 Slack Workspace.** No OAuth flow, no Slack tokens stored in D1, minimal single-workspace scopes (`commands`, `chat:write`, `im:write`, `users:read.email`), and split-key AES-256-GCM encryption with atomic burn-on-read.
 
 ---
 
@@ -78,7 +78,19 @@ Switching between prebuilt releases and custom source builds at any time keeps t
 - **Atomic burn-on-read:** Reading executes `DELETE FROM secrets WHERE id_hash = ?1 RETURNING ciphertext, expires_at`, preventing double-reads and shrinking D1 usage to 1 query per reveal.
 - **Zero-secret logging:** Plaintext, `secret_id`, signing secrets, bot tokens, peppers, and raw webhook payloads are never logged.
 - **SSRF & replay protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window. Outbound `response_url` posts strictly require `https://hooks.slack.com/`.
-- **Minimal Slack scope:** Only `commands` bot scope is requested. No OAuth routes, no `teams` table, no workspace tokens in D1.
+- **Minimal single-workspace scopes:** `commands` for slash/modal flows plus `chat:write`, `im:write`, and `users:read.email` for REST API delivery. No OAuth routes, no `teams` table, no Slack workspace tokens in D1.
+- **Per-vendor REST API:** Manage independently revocable API tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`). Delivered Slack envelopes display the token's registered `name` (non-spoofable attribution), and `DELETE /api/v1/secrets/:id_hash` only allows the owning token to revoke an unopened secret.
+  ```bash
+  ./scripts/api-token.sh create --name "GitHub Actions"
+  ./scripts/api-token.sh list
+  ./scripts/api-token.sh revoke "GitHub Actions"
+
+  curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
+    -H "Authorization: Bearer sm_..." \
+    -H "Content-Type: application/json" \
+    -d '{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD","expires_in_seconds":3600}'
+  ```
+  Targets: pass exactly one of `channel` (`C...`/`G...`), `user` (`U...`/`W...`), or `email`. Optional `expires_in_seconds` or `expires_at` (up to 30 days; default 7 days).
 - **Automatic cleanup:** Daily Cron Trigger (`0 3 * * *` UTC) deletes expired rows from D1.
 - **Block Kit UI:** Modern Block Kit modal (up to 3,000 chars in modal, up to 10,000 chars via inline `/secret`, local-timezone expiry date/time picker up to 30 days), colored envelope attachment, and chunked `plain_text` ephemeral reveal (`emoji: false`, preventing accidental `@here` pings or formatting bugs).
 

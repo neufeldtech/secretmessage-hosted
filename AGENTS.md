@@ -5,7 +5,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), single table `secrets` (`migrations/0001_init.sql`). Zero Slack tokens or workspace credentials are ever stored in D1.
+- **Storage:** Cloudflare D1 (`DB` binding), two tables (`secrets` and `api_tokens` — `migrations/0001_init.sql`, `migrations/0002_api_tokens.sql`). Zero Slack tokens, workspace credentials, or raw API tokens are ever stored in D1 (only domain-separated SHA-256 hashes of API tokens).
 - **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). No OAuth v2 routes.
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
@@ -16,6 +16,8 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
   - `GET /logo.svg`, `GET /logo.png`, `GET /favicon.ico` — Embedded brand assets (rounded SVG logo and full-bleed 1024×1024 PNG for Slack App Icon upload).
   - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`).
   - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`).
+  - `POST /api/v1/secrets` — Bearer-authenticated REST endpoint to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`). Sender attribution always comes from the token's registered `name` in D1.
+  - `DELETE /api/v1/secrets/:id_hash` — Bearer-authenticated endpoint to revoke an unopened secret owned by the calling API token.
 
 ## Security Rules (Non-Negotiable)
 
@@ -73,7 +75,7 @@ Tell the human to open:
 ```text
 <WORKER_URL>/setup
 ```
-That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, and the single minimal bot scope `commands`.
+That page displays a **Create Slack App from Manifest** button pre-filled with `<WORKER_URL>/slash`, `<WORKER_URL>/interactive`, and bot scopes `commands`, `chat:write`, `im:write`, and `users:read.email`.
 
 Ask the human to:
 1. Click **Create Slack App from Manifest** → select their Slack workspace → click **Create**.
@@ -127,6 +129,14 @@ Existing Worker secrets are untouched; only new D1 migrations are applied.
 git push
 ```
 Cloudflare Workers Builds automatically rebuilds and redeploys on push.
+
+### Managing Per-Vendor REST API Tokens
+Tokens are generated locally by `./scripts/api-token.sh` and stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) with no public admin HTTP route:
+```bash
+./scripts/api-token.sh create --name "GitHub Actions"
+./scripts/api-token.sh list
+./scripts/api-token.sh revoke "GitHub Actions"
+```
 
 ### Switching from Prebuilt to Custom Source Builds
 At any time, edit Rust code under `crates/`, run `./scripts/build.sh && ./node_modules/.bin/wrangler deploy -c wrangler.local.jsonc`. Same Worker, same D1 database, same secrets — zero downtime or Slack reconfiguration needed.

@@ -1,3 +1,4 @@
+pub mod api;
 pub mod crypto;
 pub mod expiry;
 pub mod manifest;
@@ -5,9 +6,14 @@ pub mod slack_models;
 pub mod slack_ui;
 pub mod slack_verify;
 
+pub use api::{
+    build_lookup_by_email_url, extract_bearer_token, is_valid_id_hash,
+    validate_create_secret_request, ApiValidationError, CreateSecretRequest, DeliveryTarget,
+    ValidatedCreateSecretRequest, MAX_API_LABEL_CHARS,
+};
 pub use crypto::{
-    decrypt_v1, encode_secret_id, encrypt_v1, hash_secret_id, CryptoError, MAX_SECRET_CHARS,
-    MIN_PEPPER_LEN, NONCE_LEN, SECRET_ID_RANDOM_LEN,
+    decrypt_v1, encode_secret_id, encrypt_v1, hash_api_token, hash_secret_id, CryptoError,
+    MAX_SECRET_CHARS, MIN_PEPPER_LEN, NONCE_LEN, SECRET_ID_RANDOM_LEN,
 };
 pub use expiry::{
     default_expiry, default_modal_expiry, validate_expiry_timestamp, ExpiryError,
@@ -20,8 +26,8 @@ pub use slack_models::{
     ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MODAL_CALLBACK_ID,
 };
 pub use slack_ui::{
-    build_create_secret_modal, build_delete_original, build_error_ephemeral,
-    build_modal_validation_errors, build_revealed_secret_ephemeral, build_secret_envelope,
-    chunk_secret_text, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
+    build_api_secret_chat_message, build_create_secret_modal, build_delete_original,
+    build_error_ephemeral, build_modal_validation_errors, build_revealed_secret_ephemeral,
+    build_secret_envelope, chunk_secret_text, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
 };
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};

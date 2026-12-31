@@ -155,7 +155,7 @@ pub fn render_setup_page(
 
     <div class="card">
       <h2>1. Create Your Slack App</h2>
-      <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> and slash command <code>{esc_cmd}</code> (requests only the minimal <code>commands</code> scope).</p>
+      <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> and slash command <code>{esc_cmd}</code> (includes <code>commands</code> plus REST API delivery scopes <code>chat:write</code>, <code>im:write</code>, and <code>users:read.email</code>).</p>
       <p><a class="btn" href="{esc_link}" target="_blank" rel="noopener noreferrer">Create Slack App from Manifest</a></p>
       <p class="muted">After creating the app, click <strong>Install to Workspace</strong> → <strong>Allow</strong>.</p>
       <div class="icon-row">
@@ -185,6 +185,20 @@ npx wrangler secret put SLACK_BOT_TOKEN</code></pre>
       <h2>3. Verify Installation</h2>
       <pre><code>./scripts/doctor.sh {esc_origin}</code></pre>
       <p class="muted">Once all checks pass, optionally set <code>ALLOWED_TEAM_ID</code> under <code>vars</code> in your Wrangler config to reject webhooks from any other Slack workspace.</p>
+    </div>
+
+    <div class="card">
+      <h2>4. Optional: Per-Vendor REST API Tokens</h2>
+      <p>Mint separate revocable bearer tokens stored strictly as SHA-256 hashes in D1 (no raw tokens saved; Slack envelopes display the registered token name):</p>
+      <pre><code>./scripts/api-token.sh create --name "GitHub Actions"
+./scripts/api-token.sh list
+./scripts/api-token.sh revoke "GitHub Actions"
+
+curl -X POST {esc_origin}/api/v1/secrets \
+  -H "Authorization: Bearer sm_..." \
+  -H "Content-Type: application/json" \
+  -d '{{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD"}}'</code></pre>
+      <p class="muted">Send to a Slack channel (<code>channel</code>), user DM (<code>user</code>), or email (<code>email</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
       <p><a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
     </div>
   </main>

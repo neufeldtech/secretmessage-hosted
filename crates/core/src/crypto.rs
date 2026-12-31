@@ -14,6 +14,7 @@ pub const MIN_PEPPER_LEN: usize = 16;
 
 const CIPHERTEXT_PREFIX_V1: &str = "v1:";
 const ID_HASH_DOMAIN: &[u8] = b"secretmessage:v1:id:";
+const API_TOKEN_HASH_DOMAIN: &[u8] = b"secretmessage:v1:api_token:";
 const ENC_HKDF_SALT: &[u8] = b"secretmessage:v1:enc";
 const PEPPER_INFO_PREFIX: &[u8] = b"pepper:";
 const KEY_LEN: usize = 32;
@@ -56,6 +57,14 @@ pub fn hash_secret_id(secret_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(ID_HASH_DOMAIN);
     hasher.update(secret_id.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Computes the domain-separated SHA-256 hex digest of a REST API bearer token for D1 storage.
+pub fn hash_api_token(raw_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(API_TOKEN_HASH_DOMAIN);
+    hasher.update(raw_token.as_bytes());
     hex::encode(hasher.finalize())
 }
 
@@ -205,6 +214,17 @@ mod tests {
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
         let plain_sha = hex::encode(Sha256::digest(id.as_bytes()));
         assert_ne!(h, plain_sha);
+    }
+
+    #[test]
+    fn hash_api_token_is_domain_separated_and_distinct() {
+        let raw = "sm_example_token_value";
+        let h = hash_api_token(raw);
+        assert_eq!(h.len(), 64);
+        assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
+        let plain_sha = hex::encode(Sha256::digest(raw.as_bytes()));
+        assert_ne!(h, plain_sha);
+        assert_ne!(h, hash_secret_id(raw));
     }
 
     #[test]

@@ -12,7 +12,8 @@
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "migrate:remote": "wrangler d1 migrations apply DB --remote",
     "test": "cargo test --workspace --exclude secretmessage-worker",
-    "doctor": "./scripts/doctor.sh"
+    "doctor": "./scripts/doctor.sh",
+    "tokens": "./scripts/api-token.sh"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

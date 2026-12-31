@@ -34,6 +34,9 @@ oauth_config:
   scopes:
     bot:
       - commands
+      - chat:write
+      - im:write
+      - users:read.email
 settings:
   interactivity:
     is_enabled: true
@@ -86,9 +89,11 @@ mod tests {
         assert!(yaml.contains("background_color: \"#5E3EA8\""));
         assert!(yaml.contains("request_url: https://secret.example.workers.dev/interactive"));
         assert!(yaml.contains("- commands"));
+        assert!(yaml.contains("- chat:write"));
+        assert!(yaml.contains("- im:write"));
+        assert!(yaml.contains("- users:read.email"));
         assert!(!yaml.contains("redirect_urls"));
         assert!(!yaml.contains("workflow.steps:execute"));
-        assert!(!yaml.contains("chat:write"));
     }
 
     #[test]

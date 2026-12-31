@@ -2,28 +2,36 @@ use crate::config::{
     allowed_team_id, config_status, load_secrets, log_error, log_warn, now_unix_secs, random_bytes,
     slack_command, AppSecrets, APP_VERSION,
 };
-use crate::db::{insert_secret, ping_db, take_secret_atomic};
+use crate::db::{
+    delete_secret_by_owner, delete_secret_unconditional, find_active_api_token, insert_secret,
+    ping_db, take_secret_atomic, touch_api_token_last_used, ActiveApiToken,
+};
 use crate::html::{render_home_page, render_setup_page};
-use crate::slack_http::{open_modal, post_response_url};
+use crate::slack_http::{
+    lookup_user_by_email, open_dm_channel, open_modal, post_chat_message, post_response_url,
+    SlackApiError,
+};
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
     EXPIRY_DATETIME_ACTION_ID, EXPIRY_DATETIME_BLOCK_ID, SECRET_TEXT_ACTION_ID,
     SECRET_TEXT_BLOCK_ID,
 };
 use secretmessage_core::{
-    build_create_secret_modal, build_delete_original, build_error_ephemeral,
-    build_modal_validation_errors, build_revealed_secret_ephemeral, build_secret_envelope,
-    decrypt_v1, default_expiry, default_modal_expiry, encode_secret_id, encrypt_v1,
-    extract_interaction_payload, hash_secret_id, parse_slash_command, validate_expiry_timestamp,
-    validate_response_url, verify_slack_signature, InteractionPayload, ModalMetadata,
-    ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN,
-    SECRET_ID_RANDOM_LEN,
+    build_api_secret_chat_message, build_create_secret_modal, build_delete_original,
+    build_error_ephemeral, build_modal_validation_errors, build_revealed_secret_ephemeral,
+    build_secret_envelope, decrypt_v1, default_expiry, default_modal_expiry, encode_secret_id,
+    encrypt_v1, extract_bearer_token, extract_interaction_payload, hash_api_token, hash_secret_id,
+    is_valid_id_hash, parse_slash_command, validate_create_secret_request,
+    validate_expiry_timestamp, validate_response_url, verify_slack_signature, CreateSecretRequest,
+    DeliveryTarget, InteractionPayload, ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET,
+    MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, SECRET_ID_RANDOM_LEN,
 };
 use serde_json::{json, Value};
 use worker::{Context, Env, Method, Request, Response, Result};
 
 const MAX_SLASH_BODY_BYTES: usize = 64 * 1024;
 const MAX_INTERACTIVE_BODY_BYTES: usize = 128 * 1024;
+const MAX_API_BODY_BYTES: usize = 64 * 1024;
 const LOGO_SVG: &str = include_str!("../../../assets/logo.svg");
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
 
@@ -163,6 +171,11 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
         (Method::Get, "/favicon.ico") => png_asset(LOGO_PNG),
         (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
         (Method::Post, "/interactive") => handle_interactive(&mut req, &env, &ctx).await,
+        (Method::Post, "/api/v1/secrets") => handle_api_create_secret(&mut req, &env, &ctx).await,
+        (Method::Delete, p) if p.starts_with("/api/v1/secrets/") => {
+            let id_hash = &p["/api/v1/secrets/".len()..];
+            handle_api_revoke_secret(&req, &env, &ctx, id_hash).await
+        }
         _ => Response::error("Not Found", 404),
     }
 }
@@ -320,7 +333,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         }
     };
 
-    if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now).await {
+    if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now, None).await {
         log_error(
             "slash_db_insert_failed",
             json!({ "error": err.to_string() }),
@@ -459,7 +472,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 }
             };
 
-            if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now).await {
+            if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now, None).await
+            {
                 log_error(
                     "modal_db_insert_failed",
                     json!({ "error": err.to_string() }),
@@ -611,6 +625,356 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 }
                 _ => Response::empty(),
             }
+        }
+    }
+}
+
+async fn authenticate_api_request(
+    req: &Request,
+    env: &Env,
+    ctx: &Context,
+    now: i64,
+) -> std::result::Result<ActiveApiToken, Result<Response>> {
+    let auth_header = req.headers().get("authorization").ok().flatten();
+    let Some(raw_token) = extract_bearer_token(auth_header.as_deref()) else {
+        log_warn("api_missing_or_malformed_bearer", json!({}));
+        return Err(json_status(
+            401,
+            &json!({ "ok": false, "error": "unauthorized" }),
+        ));
+    };
+
+    let db = match env.d1("DB") {
+        Ok(d) => d,
+        Err(err) => {
+            log_error(
+                "api_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            return Err(json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
+            ));
+        }
+    };
+
+    let token_hash = hash_api_token(raw_token);
+    let token = match find_active_api_token(&db, &token_hash).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            log_warn("api_invalid_or_revoked_token", json!({}));
+            return Err(json_status(
+                401,
+                &json!({ "ok": false, "error": "unauthorized" }),
+            ));
+        }
+        Err(err) => {
+            log_error(
+                "api_token_lookup_failed",
+                json!({ "error": err.to_string() }),
+            );
+            return Err(json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
+            ));
+        }
+    };
+
+    if let Ok(touch_db) = env.d1("DB") {
+        let tid = token.token_id.clone();
+        ctx.wait_until(async move {
+            if let Err(err) = touch_api_token_last_used(&touch_db, &tid, now).await {
+                log_warn(
+                    "api_token_touch_failed",
+                    json!({ "token_id": tid, "error": err.to_string() }),
+                );
+            }
+        });
+    }
+
+    Ok(token)
+}
+
+fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
+    if err.code == "missing_scope" {
+        return json_status(
+            403,
+            &json!({
+                "ok": false,
+                "error": "slack_missing_scope",
+                "needed_scope": err.needed_scope,
+                "message": "Slack bot token is missing a required scope. Add chat:write, im:write, and users:read.email under OAuth & Permissions, reinstall to your workspace, and update SLACK_BOT_TOKEN if rotated.",
+            }),
+        );
+    }
+
+    match err.code.as_str() {
+        "users_not_found" | "user_not_found" | "channel_not_found" => json_status(
+            404,
+            &json!({
+                "ok": false,
+                "error": "slack_target_not_found",
+                "slack_error": err.code,
+            }),
+        ),
+        "not_in_channel" => json_status(
+            422,
+            &json!({
+                "ok": false,
+                "error": "slack_delivery_rejected",
+                "slack_error": err.code,
+                "message": "Invite the Secret Message bot to that channel before posting to it via the API.",
+            }),
+        ),
+        "is_archived" | "cannot_dm_bot" | "user_is_bot" | "cannot_find_channel" => json_status(
+            422,
+            &json!({
+                "ok": false,
+                "error": "slack_delivery_rejected",
+                "slack_error": err.code,
+            }),
+        ),
+        _ => json_status(
+            502,
+            &json!({
+                "ok": false,
+                "error": "slack_api_error",
+                "slack_error": err.code,
+            }),
+        ),
+    }
+}
+
+async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+    let secrets = match load_secrets(env) {
+        Ok(s) => s,
+        Err(missing) => {
+            log_warn("api_unconfigured", json!({ "missing": missing }));
+            return json_status(
+                503,
+                &json!({
+                    "ok": false,
+                    "error": "worker_unconfigured",
+                    "missing_secrets": missing,
+                }),
+            );
+        }
+    };
+
+    let now = now_unix_secs();
+    let token = match authenticate_api_request(req, env, ctx, now).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let raw_body = match read_body_capped(req, MAX_API_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(BodyReadError::TooLarge) => {
+            return json_status(413, &json!({ "ok": false, "error": "payload_too_large" }));
+        }
+        Err(BodyReadError::ReadFailed) => {
+            return json_status(400, &json!({ "ok": false, "error": "bad_request" }));
+        }
+    };
+
+    let parsed_req: CreateSecretRequest = match serde_json::from_slice(&raw_body) {
+        Ok(r) => r,
+        Err(_) => {
+            return json_status(
+                400,
+                &json!({
+                    "ok": false,
+                    "error": "invalid_json",
+                    "message": "Request body must be valid JSON containing 'secret' and one target.",
+                }),
+            );
+        }
+    };
+
+    let validated = match validate_create_secret_request(parsed_req, now) {
+        Ok(v) => v,
+        Err(err) => {
+            return json_status(
+                400,
+                &json!({
+                    "ok": false,
+                    "error": err.code(),
+                    "message": err.to_string(),
+                }),
+            );
+        }
+    };
+
+    let target_channel = match validated.target {
+        DeliveryTarget::Channel(channel_id) => channel_id,
+        DeliveryTarget::User(user_id) => {
+            match open_dm_channel(&secrets.bot_token, &user_id).await {
+                Ok(dm_id) => dm_id,
+                Err(err) => {
+                    log_error(
+                        "api_open_dm_failed",
+                        json!({ "token_id": token.token_id, "error": err.to_string() }),
+                    );
+                    return map_slack_api_error(&err);
+                }
+            }
+        }
+        DeliveryTarget::Email(email) => {
+            let user_id = match lookup_user_by_email(&secrets.bot_token, &email).await {
+                Ok(uid) => uid,
+                Err(err) => {
+                    log_error(
+                        "api_lookup_email_failed",
+                        json!({ "token_id": token.token_id, "error": err.to_string() }),
+                    );
+                    return map_slack_api_error(&err);
+                }
+            };
+            match open_dm_channel(&secrets.bot_token, &user_id).await {
+                Ok(dm_id) => dm_id,
+                Err(err) => {
+                    log_error(
+                        "api_open_dm_failed",
+                        json!({ "token_id": token.token_id, "error": err.to_string() }),
+                    );
+                    return map_slack_api_error(&err);
+                }
+            }
+        }
+    };
+
+    let (secret_id, id_hash, ciphertext) =
+        match store_secret_params(&validated.secret, &secrets.encryption_key) {
+            Ok(v) => v,
+            Err(reason) => {
+                log_error(
+                    "api_encrypt_failed",
+                    json!({ "token_id": token.token_id, "reason": reason }),
+                );
+                return json_status(500, &json!({ "ok": false, "error": "encrypt_failed" }));
+            }
+        };
+
+    let db = match env.d1("DB") {
+        Ok(d) => d,
+        Err(err) => {
+            log_error(
+                "api_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            return json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
+            );
+        }
+    };
+
+    if let Err(err) = insert_secret(
+        &db,
+        &id_hash,
+        &ciphertext,
+        validated.expires_at,
+        now,
+        Some(&token.token_id),
+    )
+    .await
+    {
+        log_error(
+            "api_db_insert_failed",
+            json!({ "token_id": token.token_id, "error": err.to_string() }),
+        );
+        return json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
+    }
+
+    let message = build_api_secret_chat_message(
+        &target_channel,
+        &token.name,
+        validated.label.as_deref(),
+        &secret_id,
+        validated.expires_at,
+    );
+
+    match post_chat_message(&secrets.bot_token, &message).await {
+        Ok((posted_channel, ts)) => json_status(
+            201,
+            &json!({
+                "ok": true,
+                "id_hash": id_hash,
+                "channel": posted_channel,
+                "ts": ts,
+                "expires_at": validated.expires_at,
+            }),
+        ),
+        Err(err) => {
+            log_error(
+                "api_post_message_failed",
+                json!({ "token_id": token.token_id, "error": err.to_string() }),
+            );
+            let _ = delete_secret_unconditional(&db, &id_hash).await;
+            map_slack_api_error(&err)
+        }
+    }
+}
+
+async fn handle_api_revoke_secret(
+    req: &Request,
+    env: &Env,
+    ctx: &Context,
+    id_hash: &str,
+) -> Result<Response> {
+    let now = now_unix_secs();
+    let token = match authenticate_api_request(req, env, ctx, now).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    if !is_valid_id_hash(id_hash) {
+        return json_status(
+            400,
+            &json!({
+                "ok": false,
+                "error": "invalid_id_hash",
+                "message": "Expected a 64-character hex SHA-256 id_hash.",
+            }),
+        );
+    }
+
+    let db = match env.d1("DB") {
+        Ok(d) => d,
+        Err(err) => {
+            log_error(
+                "api_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            return json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
+            );
+        }
+    };
+
+    match delete_secret_by_owner(&db, id_hash, &token.token_id).await {
+        Ok(true) => json_status(
+            200,
+            &json!({
+                "ok": true,
+                "revoked": true,
+                "id_hash": id_hash,
+            }),
+        ),
+        Ok(false) => json_status(
+            404,
+            &json!({
+                "ok": false,
+                "error": "secret_not_found",
+            }),
+        ),
+        Err(err) => {
+            log_error(
+                "api_db_revoke_failed",
+                json!({ "token_id": token.token_id, "error": err.to_string() }),
+            );
+            json_status(500, &json!({ "ok": false, "error": "storage_failed" }))
         }
     }
 }

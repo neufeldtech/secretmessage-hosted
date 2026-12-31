@@ -98,6 +98,79 @@ pub fn build_modal_validation_errors(errors: &[(&str, &str)]) -> Value {
     })
 }
 
+fn escape_slack_mrkdwn(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '*' => out.push('∗'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn build_envelope_attachment(
+    sender_mrkdwn: &str,
+    sender_plain: &str,
+    label: Option<&str>,
+    secret_id: &str,
+    expires_at_unix: i64,
+) -> Value {
+    let header = match label {
+        Some(l) if !l.is_empty() => format!(
+            ":lock: *{sender_mrkdwn} sent a secret message*\n{}",
+            escape_slack_mrkdwn(l)
+        ),
+        _ => format!(":lock: *{sender_mrkdwn} sent a secret message*"),
+    };
+    let fallback = match label {
+        Some(l) if !l.is_empty() => format!("{sender_plain} sent a secret message: {l}"),
+        _ => format!("{sender_plain} sent a secret message"),
+    };
+
+    json!({
+        "color": ACCENT_COLOR,
+        "fallback": fallback,
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": header
+                }
+            },
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "style": "primary",
+                        "action_id": ACTION_READ_SECRET,
+                        "text": {
+                            "type": "plain_text",
+                            "text": ":envelope: Read message",
+                            "emoji": true
+                        },
+                        "value": secret_id
+                    }
+                ]
+            },
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": format!("One-time message · Expires <!date^{expires_at_unix}^{{date_pretty}} at {{time}}|timestamp {expires_at_unix}>")
+                    }
+                ]
+            }
+        ]
+    })
+}
+
 /// Builds the channel "envelope" message wrapping Block Kit blocks inside a colored attachment.
 pub fn build_secret_envelope(
     sender_user_id: &str,
@@ -108,61 +181,44 @@ pub fn build_secret_envelope(
     let sender_label = if !sender_user_id.is_empty() {
         format!("<@{sender_user_id}>")
     } else if !sender_user_name.is_empty() {
-        sender_user_name.to_string()
+        escape_slack_mrkdwn(sender_user_name)
     } else {
         "Someone".to_string()
     };
 
-    let fallback = format!(
-        "{} sent a secret message",
-        if !sender_user_name.is_empty() {
-            sender_user_name
-        } else {
-            "Someone"
-        }
-    );
+    let sender_plain = if !sender_user_name.is_empty() {
+        sender_user_name
+    } else {
+        "Someone"
+    };
 
     json!({
         "response_type": "in_channel",
         "attachments": [
-            {
-                "color": ACCENT_COLOR,
-                "fallback": fallback,
-                "blocks": [
-                    {
-                        "type": "section",
-                        "text": {
-                            "type": "mrkdwn",
-                            "text": format!(":lock: *{sender_label} sent a secret message*")
-                        }
-                    },
-                    {
-                        "type": "actions",
-                        "elements": [
-                            {
-                                "type": "button",
-                                "style": "primary",
-                                "action_id": ACTION_READ_SECRET,
-                                "text": {
-                                    "type": "plain_text",
-                                    "text": ":envelope: Read message",
-                                    "emoji": true
-                                },
-                                "value": secret_id
-                            }
-                        ]
-                    },
-                    {
-                        "type": "context",
-                        "elements": [
-                            {
-                                "type": "mrkdwn",
-                                "text": format!("One-time message · Expires <!date^{expires_at_unix}^{{date_pretty}} at {{time}}|timestamp {expires_at_unix}>")
-                            }
-                        ]
-                    }
-                ]
-            }
+            build_envelope_attachment(&sender_label, sender_plain, None, secret_id, expires_at_unix)
+        ]
+    })
+}
+
+/// Builds a `chat.postMessage` payload for REST API deliveries with non-spoofable token attribution.
+pub fn build_api_secret_chat_message(
+    channel: &str,
+    token_name: &str,
+    label: Option<&str>,
+    secret_id: &str,
+    expires_at_unix: i64,
+) -> Value {
+    let plain_name = if token_name.trim().is_empty() {
+        "API integration"
+    } else {
+        token_name.trim()
+    };
+    let mrkdwn_name = escape_slack_mrkdwn(plain_name);
+
+    json!({
+        "channel": channel,
+        "attachments": [
+            build_envelope_attachment(&mrkdwn_name, plain_name, label, secret_id, expires_at_unix)
         ]
     })
 }
@@ -389,6 +445,36 @@ mod tests {
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
+    }
+
+    #[test]
+    fn api_chat_message_escapes_mrkdwn_and_includes_label() {
+        let msg = build_api_secret_chat_message(
+            "C0123ABCD",
+            "CI <!channel> *bot*",
+            Some("Staging <@U1> key *rot*"),
+            "tok_xyz",
+            1_800_000_000,
+        );
+        assert_eq!(msg["channel"], "C0123ABCD");
+        assert!(msg.get("text").is_none());
+        let header = msg["attachments"][0]["blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(!header.contains("<!channel>"));
+        assert!(!header.contains("<@U1>"));
+        assert!(header.contains("&lt;!channel&gt;"));
+        assert!(header.contains("&lt;@U1&gt;"));
+        assert!(header.contains("∗bot∗"));
+        assert!(header.contains("∗rot∗"));
+        assert_eq!(
+            msg["attachments"][0]["blocks"][1]["elements"][0]["action_id"],
+            ACTION_READ_SECRET
+        );
+        assert_eq!(
+            msg["attachments"][0]["blocks"][1]["elements"][0]["value"],
+            "tok_xyz"
+        );
     }
 
     #[test]
