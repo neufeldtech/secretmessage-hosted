@@ -7,9 +7,9 @@ pub mod slack_ui;
 pub mod slack_verify;
 
 pub use api::{
-    build_lookup_by_email_url, extract_bearer_token, is_valid_id_hash,
-    validate_create_secret_request, ApiValidationError, CreateSecretRequest, DeliveryTarget,
-    ValidatedCreateSecretRequest, MAX_API_LABEL_CHARS,
+    build_lookup_by_email_url, extract_bearer_token, is_valid_id_hash, is_valid_secret_id,
+    validate_create_secret_request, validate_label, ApiValidationError, CreateSecretRequest,
+    DeliveryTarget, ValidatedCreateSecretRequest, MAX_API_LABEL_CHARS,
 };
 pub use crypto::{
     decrypt_v1, encode_secret_id, encrypt_v1, hash_api_token, hash_secret_id, CryptoError,
@@ -23,11 +23,12 @@ pub use manifest::{build_manifest_deep_link, normalize_command, render_slack_man
 pub use slack_models::{
     extract_interaction_payload, parse_slash_command, validate_response_url, BlockAction,
     InteractionPayload, ModalMetadata, SlackError, SlackTeam, SlackUser, SlashCommand, ViewPayload,
-    ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MODAL_CALLBACK_ID,
+    ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID,
 };
 pub use slack_ui::{
     build_api_secret_chat_message, build_create_secret_modal, build_delete_original,
     build_error_ephemeral, build_modal_validation_errors, build_revealed_secret_ephemeral,
-    build_secret_envelope, chunk_secret_text, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
+    build_revoked_ephemeral, build_secret_envelope, build_web_link_ephemeral,
+    build_web_opened_notification, chunk_secret_text, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
 };
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};

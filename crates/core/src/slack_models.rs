@@ -6,6 +6,7 @@ use url::Url;
 
 pub const ACTION_READ_SECRET: &str = "read_secret";
 pub const ACTION_DELETE_EPHEMERAL: &str = "delete_ephemeral";
+pub const ACTION_REVOKE_SECRET: &str = "revoke_secret";
 pub const MODAL_CALLBACK_ID: &str = "create_secret_modal";
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -99,6 +100,18 @@ impl ViewPayload {
             .get(action_id)?
             .get("selected_date_time")?;
         val.as_i64().or_else(|| val.as_f64().map(|f| f as i64))
+    }
+
+    pub fn get_selected_option_value(&self, block_id: &str, action_id: &str) -> Option<String> {
+        self.state
+            .as_ref()?
+            .values
+            .get(block_id)?
+            .get(action_id)?
+            .get("selected_option")?
+            .get("value")?
+            .as_str()
+            .map(ToOwned::to_owned)
     }
 }
 
@@ -259,6 +272,12 @@ mod tests {
                         },
                         "expiry_datetime_block": {
                             "expiry_datetime_input": { "type": "datetimepicker", "selected_date_time": 1_799_282_640 }
+                        },
+                        "delivery_mode_block": {
+                            "delivery_mode_input": {
+                                "type": "static_select",
+                                "selected_option": { "value": "web_notify" }
+                            }
                         }
                     }
                 }
@@ -279,6 +298,11 @@ mod tests {
                 assert_eq!(
                     view.get_selected_date_time("expiry_datetime_block", "expiry_datetime_input"),
                     Some(1_799_282_640)
+                );
+                assert_eq!(
+                    view.get_selected_option_value("delivery_mode_block", "delivery_mode_input")
+                        .as_deref(),
+                    Some("web_notify")
                 );
             }
             _ => panic!("expected ViewSubmission"),

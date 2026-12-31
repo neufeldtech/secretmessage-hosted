@@ -3,28 +3,32 @@ use crate::config::{
     slack_command, AppSecrets, APP_VERSION,
 };
 use crate::db::{
-    delete_secret_by_owner, delete_secret_unconditional, find_active_api_token, insert_secret,
-    ping_db, take_secret_atomic, touch_api_token_last_used, ActiveApiToken,
+    delete_secret_by_owner, delete_secret_by_user, delete_secret_unconditional,
+    find_active_api_token, get_web_secret_status, insert_secret, ping_db, take_secret_atomic,
+    touch_api_token_last_used, ActiveApiToken, NewSecretRow,
 };
-use crate::html::{render_home_page, render_setup_page};
+use crate::html::{render_home_page, render_setup_page, render_web_reveal_page};
 use crate::slack_http::{
     lookup_user_by_email, open_dm_channel, open_modal, post_chat_message, post_response_url,
     SlackApiError,
 };
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
-    EXPIRY_DATETIME_ACTION_ID, EXPIRY_DATETIME_BLOCK_ID, SECRET_TEXT_ACTION_ID,
-    SECRET_TEXT_BLOCK_ID,
+    DELIVERY_MODE_ACTION_ID, DELIVERY_MODE_BLOCK_ID, DELIVERY_SLACK, DELIVERY_WEB_NOTIFY,
+    DELIVERY_WEB_SILENT, EXPIRY_DATETIME_ACTION_ID, EXPIRY_DATETIME_BLOCK_ID,
+    SECRET_LABEL_ACTION_ID, SECRET_LABEL_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
 };
 use secretmessage_core::{
     build_api_secret_chat_message, build_create_secret_modal, build_delete_original,
     build_error_ephemeral, build_modal_validation_errors, build_revealed_secret_ephemeral,
-    build_secret_envelope, decrypt_v1, default_expiry, default_modal_expiry, encode_secret_id,
-    encrypt_v1, extract_bearer_token, extract_interaction_payload, hash_api_token, hash_secret_id,
-    is_valid_id_hash, parse_slash_command, validate_create_secret_request,
-    validate_expiry_timestamp, validate_response_url, verify_slack_signature, CreateSecretRequest,
-    DeliveryTarget, InteractionPayload, ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET,
-    MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, SECRET_ID_RANDOM_LEN,
+    build_revoked_ephemeral, build_secret_envelope, build_web_link_ephemeral,
+    build_web_opened_notification, decrypt_v1, default_expiry, default_modal_expiry,
+    encode_secret_id, encrypt_v1, extract_bearer_token, extract_interaction_payload,
+    hash_api_token, hash_secret_id, is_valid_id_hash, is_valid_secret_id, parse_slash_command,
+    validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    validate_response_url, verify_slack_signature, CreateSecretRequest, DeliveryTarget,
+    InteractionPayload, ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET,
+    ACTION_REVOKE_SECRET, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, SECRET_ID_RANDOM_LEN,
 };
 use serde_json::{json, Value};
 use worker::{Context, Env, Method, Request, Response, Result};
@@ -66,6 +70,39 @@ async fn read_body_capped(
 
 fn json_status(status: u16, value: &Value) -> Result<Response> {
     Ok(Response::from_json(value)?.with_status(status))
+}
+
+fn no_store_json_status(status: u16, value: &Value) -> Result<Response> {
+    let mut resp = json_status(status, value)?;
+    let _ = resp.headers_mut().set("Cache-Control", "no-store");
+    let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
+    let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
+    Ok(resp)
+}
+
+fn web_reveal_html_page(body: String, script_nonce: &str) -> Result<Response> {
+    let mut resp = Response::from_html(body)?;
+    let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
+    let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
+    let _ = resp.headers_mut().set("Cache-Control", "no-store");
+    let _ = resp.headers_mut().set("X-Robots-Tag", "noindex, nofollow");
+    let _ = resp.headers_mut().set(
+        "Content-Security-Policy",
+        &format!(
+            "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-{script_nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        ),
+    );
+    Ok(resp)
+}
+
+fn hex_encode_16(bytes: [u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn html_page(body: String) -> Result<Response> {
@@ -169,6 +206,12 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
         (Method::Get, "/logo.svg") => svg_asset(LOGO_SVG),
         (Method::Get, "/logo.png") => png_asset(LOGO_PNG),
         (Method::Get, "/favicon.ico") => png_asset(LOGO_PNG),
+        (Method::Get, "/s") => handle_web_reveal_page().await,
+        (Method::Get, p) if p.starts_with("/api/s/status/") => {
+            let id_hash = &p["/api/s/status/".len()..];
+            handle_web_secret_status(&env, id_hash).await
+        }
+        (Method::Post, "/api/s/reveal") => handle_web_secret_reveal(&mut req, &env, &ctx).await,
         (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
         (Method::Post, "/interactive") => handle_interactive(&mut req, &env, &ctx).await,
         (Method::Post, "/api/v1/secrets") => handle_api_create_secret(&mut req, &env, &ctx).await,
@@ -333,7 +376,22 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         }
     };
 
-    if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now, None).await {
+    if let Err(err) = insert_secret(
+        &db,
+        NewSecretRow {
+            id_hash: &id_hash,
+            ciphertext: &ciphertext,
+            expires_at,
+            created_at: now,
+            delivery_mode: "slack",
+            label: None,
+            created_by_token_id: None,
+            created_by_user_id: Some(&cmd.user_id),
+            notify_on_open: false,
+        },
+    )
+    .await
+    {
         log_error(
             "slash_db_insert_failed",
             json!({ "error": err.to_string() }),
@@ -344,7 +402,8 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         ));
     }
 
-    let envelope = build_secret_envelope(&cmd.user_id, &cmd.user_name, &secret_id, expires_at);
+    let envelope =
+        build_secret_envelope(&cmd.user_id, &cmd.user_name, None, &secret_id, expires_at);
     let response_url = cmd.response_url;
     ctx.wait_until(async move {
         if let Err(err) = post_response_url(&response_url, &envelope).await {
@@ -422,6 +481,28 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 )]));
             }
 
+            let raw_label = view.get_text_value(SECRET_LABEL_BLOCK_ID, SECRET_LABEL_ACTION_ID);
+            let label = match validate_label(raw_label) {
+                Ok(l) => l,
+                Err(err) => {
+                    let msg = err.to_string();
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        SECRET_LABEL_BLOCK_ID,
+                        &msg,
+                    )]));
+                }
+            };
+
+            let delivery = view
+                .get_selected_option_value(DELIVERY_MODE_BLOCK_ID, DELIVERY_MODE_ACTION_ID)
+                .unwrap_or_else(|| DELIVERY_SLACK.to_string());
+            let (is_web_link, notify_on_open) = match delivery.as_str() {
+                DELIVERY_WEB_NOTIFY => (true, true),
+                DELIVERY_WEB_SILENT => (true, false),
+                _ => (false, false),
+            };
+            let delivery_mode = if is_web_link { "web" } else { "slack" };
+
             let expires_at = match view
                 .get_selected_date_time(EXPIRY_DATETIME_BLOCK_ID, EXPIRY_DATETIME_ACTION_ID)
             {
@@ -472,7 +553,21 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 }
             };
 
-            if let Err(err) = insert_secret(&db, &id_hash, &ciphertext, expires_at, now, None).await
+            if let Err(err) = insert_secret(
+                &db,
+                NewSecretRow {
+                    id_hash: &id_hash,
+                    ciphertext: &ciphertext,
+                    expires_at,
+                    created_at: now,
+                    delivery_mode,
+                    label: label.as_deref(),
+                    created_by_token_id: None,
+                    created_by_user_id: Some(&user.id),
+                    notify_on_open,
+                },
+            )
+            .await
             {
                 log_error(
                     "modal_db_insert_failed",
@@ -484,11 +579,30 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 )]));
             }
 
-            let envelope =
-                build_secret_envelope(&user.id, user.display_name(), &secret_id, expires_at);
+            let response_payload = if is_web_link {
+                let url = format!(
+                    "{}/s#{secret_id}",
+                    request_origin(req).trim_end_matches('/')
+                );
+                build_web_link_ephemeral(
+                    &url,
+                    label.as_deref(),
+                    &id_hash,
+                    expires_at,
+                    notify_on_open,
+                )
+            } else {
+                build_secret_envelope(
+                    &user.id,
+                    user.display_name(),
+                    label.as_deref(),
+                    &secret_id,
+                    expires_at,
+                )
+            };
             let response_url = meta.response_url;
             ctx.wait_until(async move {
-                if let Err(err) = post_response_url(&response_url, &envelope).await {
+                if let Err(err) = post_response_url(&response_url, &response_payload).await {
                     log_error(
                         "modal_post_envelope_failed",
                         json!({ "error": err.to_string() }),
@@ -500,6 +614,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
         }
         InteractionPayload::BlockActions {
             team,
+            user,
             response_url,
             actions,
             ..
@@ -541,7 +656,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                                         "Could not access storage.",
                                     )
                                 }
-                                Ok(db) => match take_secret_atomic(&db, &id_hash).await {
+                                Ok(db) => match take_secret_atomic(&db, &id_hash, "slack").await {
                                     Err(err) => {
                                         log_error(
                                             "read_db_delete_failed",
@@ -608,6 +723,42 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         }
                     });
 
+                    Response::empty()
+                }
+                ACTION_REVOKE_SECRET => {
+                    let id_hash = action.value.unwrap_or_default();
+                    let revoked = if !is_valid_id_hash(&id_hash) {
+                        false
+                    } else {
+                        match env.d1("DB") {
+                            Err(err) => {
+                                log_error(
+                                    "revoke_db_binding_missing",
+                                    json!({ "error": err.to_string() }),
+                                );
+                                false
+                            }
+                            Ok(db) => match delete_secret_by_user(&db, &id_hash, &user.id).await {
+                                Ok(deleted) => deleted,
+                                Err(err) => {
+                                    log_error(
+                                        "revoke_db_delete_failed",
+                                        json!({ "error": err.to_string() }),
+                                    );
+                                    false
+                                }
+                            },
+                        }
+                    };
+                    let payload = build_revoked_ephemeral(revoked);
+                    ctx.wait_until(async move {
+                        if let Err(err) = post_response_url(&response_url, &payload).await {
+                            log_error(
+                                "revoke_ephemeral_update_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    });
                     Response::empty()
                 }
                 ACTION_DELETE_EPHEMERAL => {
@@ -806,6 +957,73 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
     };
 
     let target_channel = match validated.target {
+        DeliveryTarget::WebLink => {
+            let (secret_id, id_hash, ciphertext) =
+                match store_secret_params(&validated.secret, &secrets.encryption_key) {
+                    Ok(v) => v,
+                    Err(reason) => {
+                        log_error(
+                            "api_encrypt_failed",
+                            json!({ "token_id": token.token_id, "reason": reason }),
+                        );
+                        return json_status(
+                            500,
+                            &json!({ "ok": false, "error": "encrypt_failed" }),
+                        );
+                    }
+                };
+
+            let db = match env.d1("DB") {
+                Ok(d) => d,
+                Err(err) => {
+                    log_error(
+                        "api_db_binding_missing",
+                        json!({ "error": err.to_string() }),
+                    );
+                    return json_status(
+                        503,
+                        &json!({ "ok": false, "error": "database_unavailable" }),
+                    );
+                }
+            };
+
+            if let Err(err) = insert_secret(
+                &db,
+                NewSecretRow {
+                    id_hash: &id_hash,
+                    ciphertext: &ciphertext,
+                    expires_at: validated.expires_at,
+                    created_at: now,
+                    delivery_mode: "web",
+                    label: validated.label.as_deref(),
+                    created_by_token_id: Some(&token.token_id),
+                    created_by_user_id: None,
+                    notify_on_open: false,
+                },
+            )
+            .await
+            {
+                log_error(
+                    "api_db_insert_failed",
+                    json!({ "token_id": token.token_id, "error": err.to_string() }),
+                );
+                return json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
+            }
+
+            let url = format!(
+                "{}/s#{secret_id}",
+                request_origin(req).trim_end_matches('/')
+            );
+            return no_store_json_status(
+                201,
+                &json!({
+                    "ok": true,
+                    "id_hash": id_hash,
+                    "url": url,
+                    "expires_at": validated.expires_at,
+                }),
+            );
+        }
         DeliveryTarget::Channel(channel_id) => channel_id,
         DeliveryTarget::User(user_id) => {
             match open_dm_channel(&secrets.bot_token, &user_id).await {
@@ -871,11 +1089,17 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
 
     if let Err(err) = insert_secret(
         &db,
-        &id_hash,
-        &ciphertext,
-        validated.expires_at,
-        now,
-        Some(&token.token_id),
+        NewSecretRow {
+            id_hash: &id_hash,
+            ciphertext: &ciphertext,
+            expires_at: validated.expires_at,
+            created_at: now,
+            delivery_mode: "slack",
+            label: validated.label.as_deref(),
+            created_by_token_id: Some(&token.token_id),
+            created_by_user_id: None,
+            notify_on_open: false,
+        },
     )
     .await
     {
@@ -977,4 +1201,179 @@ async fn handle_api_revoke_secret(
             json_status(500, &json!({ "ok": false, "error": "storage_failed" }))
         }
     }
+}
+
+async fn handle_web_reveal_page() -> Result<Response> {
+    let nonce_bytes = match random_bytes::<16>() {
+        Ok(b) => b,
+        Err(_) => return Response::error("Internal Server Error", 500),
+    };
+    let nonce = hex_encode_16(nonce_bytes);
+    web_reveal_html_page(render_web_reveal_page(&nonce, APP_VERSION), &nonce)
+}
+
+async fn handle_web_secret_status(env: &Env, id_hash: &str) -> Result<Response> {
+    if !is_valid_id_hash(id_hash) {
+        return no_store_json_status(400, &json!({ "ok": false, "error": "invalid_id_hash" }));
+    }
+    let db = match env.d1("DB") {
+        Ok(d) => d,
+        Err(err) => {
+            log_error(
+                "web_status_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            return no_store_json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
+            );
+        }
+    };
+    let now = now_unix_secs();
+    match get_web_secret_status(&db, id_hash).await {
+        Ok(Some(row)) if row.expires_at > now => no_store_json_status(
+            200,
+            &json!({
+                "ok": true,
+                "available": true,
+                "expires_at": row.expires_at,
+                "label": row.label,
+            }),
+        ),
+        Ok(_) => no_store_json_status(404, &json!({ "ok": false, "available": false })),
+        Err(err) => {
+            log_error(
+                "web_status_query_failed",
+                json!({ "error": err.to_string() }),
+            );
+            no_store_json_status(500, &json!({ "ok": false, "error": "storage_failed" }))
+        }
+    }
+}
+
+async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+    let secrets = match load_secrets(env) {
+        Ok(s) => s,
+        Err(missing) => {
+            log_warn("web_reveal_unconfigured", json!({ "missing": missing }));
+            return no_store_json_status(
+                503,
+                &json!({
+                    "ok": false,
+                    "error": "worker_unconfigured",
+                }),
+            );
+        }
+    };
+
+    let raw_body = match read_body_capped(req, MAX_API_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(BodyReadError::TooLarge) => {
+            return no_store_json_status(
+                413,
+                &json!({ "ok": false, "error": "payload_too_large" }),
+            );
+        }
+        Err(BodyReadError::ReadFailed) => {
+            return no_store_json_status(400, &json!({ "ok": false, "error": "bad_request" }));
+        }
+    };
+
+    #[derive(serde::Deserialize)]
+    struct RevealRequest {
+        secret_id: String,
+    }
+
+    let parsed: RevealRequest = match serde_json::from_slice(&raw_body) {
+        Ok(r) => r,
+        Err(_) => {
+            return no_store_json_status(400, &json!({ "ok": false, "error": "invalid_json" }));
+        }
+    };
+    let secret_id = parsed.secret_id.trim();
+    if !is_valid_secret_id(secret_id) {
+        return no_store_json_status(400, &json!({ "ok": false, "error": "invalid_secret_id" }));
+    }
+
+    let db = match env.d1("DB") {
+        Ok(d) => d,
+        Err(err) => {
+            log_error(
+                "web_reveal_db_binding_missing",
+                json!({ "error": err.to_string() }),
+            );
+            return no_store_json_status(
+                503,
+                &json!({ "ok": false, "error": "database_unavailable" }),
+            );
+        }
+    };
+
+    let id_hash = hash_secret_id(secret_id);
+    let now = now_unix_secs();
+
+    let row = match take_secret_atomic(&db, &id_hash, "web").await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return no_store_json_status(404, &json!({ "ok": false, "error": "secret_not_found" }));
+        }
+        Err(err) => {
+            log_error(
+                "web_reveal_db_delete_failed",
+                json!({ "error": err.to_string() }),
+            );
+            return no_store_json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
+        }
+    };
+
+    if row.expires_at <= now {
+        return no_store_json_status(404, &json!({ "ok": false, "error": "secret_expired" }));
+    }
+
+    let plaintext = match decrypt_v1(&row.ciphertext, secret_id, &secrets.encryption_key) {
+        Ok(p) => p,
+        Err(err) => {
+            log_error(
+                "web_reveal_decrypt_failed",
+                json!({ "error": err.to_string() }),
+            );
+            return no_store_json_status(500, &json!({ "ok": false, "error": "decrypt_failed" }));
+        }
+    };
+
+    if row.notify_on_open != 0 {
+        if let Some(uid) = row.created_by_user_id.filter(|s| !s.is_empty()) {
+            let bot_token = secrets.bot_token;
+            let notif_label = row.label.clone();
+            ctx.wait_until(async move {
+                match open_dm_channel(&bot_token, &uid).await {
+                    Ok(dm_id) => {
+                        let msg =
+                            build_web_opened_notification(&dm_id, notif_label.as_deref(), now);
+                        if let Err(err) = post_chat_message(&bot_token, &msg).await {
+                            log_warn(
+                                "web_open_notify_post_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        log_warn(
+                            "web_open_notify_dm_failed",
+                            json!({ "error": err.to_string() }),
+                        );
+                    }
+                }
+            });
+        }
+    }
+
+    no_store_json_status(
+        200,
+        &json!({
+            "ok": true,
+            "secret": plaintext,
+            "label": row.label,
+        }),
+    )
 }

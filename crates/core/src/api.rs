@@ -12,6 +12,7 @@ pub enum DeliveryTarget {
     Channel(String),
     User(String),
     Email(String),
+    WebLink,
 }
 
 /// Request body accepted by `POST /api/v1/secrets`.
@@ -29,6 +30,8 @@ pub struct CreateSecretRequest {
     pub user: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
+    #[serde(default)]
+    pub link: Option<bool>,
     #[serde(default)]
     pub expires_in_seconds: Option<i64>,
     #[serde(default)]
@@ -53,9 +56,11 @@ pub enum ApiValidationError {
         "Field 'label' must be at most {max} characters and cannot contain control characters."
     )]
     InvalidLabel { max: usize },
-    #[error("Provide exactly one delivery target: 'channel', 'user', or 'email'.")]
+    #[error("Provide exactly one delivery target: 'channel', 'user', 'email', or 'link': true.")]
     MissingTarget,
-    #[error("Provide only one delivery target among 'channel', 'user', and 'email'.")]
+    #[error(
+        "Provide only one delivery target among 'channel', 'user', 'email', and 'link': true."
+    )]
     MultipleTargets,
     #[error("Field 'channel' must be a Slack channel ID starting with 'C' or 'G'.")]
     InvalidChannel,
@@ -142,6 +147,21 @@ fn is_valid_email(value: &str) -> bool {
         && !domain.ends_with('.')
 }
 
+/// Validates an optional non-secret display label (shared by REST API and Slack modal).
+pub fn validate_label(raw: Option<String>) -> Result<Option<String>, ApiValidationError> {
+    match non_empty_trimmed(raw) {
+        None => Ok(None),
+        Some(l) => {
+            if l.chars().count() > MAX_API_LABEL_CHARS || l.chars().any(|c| c.is_control()) {
+                return Err(ApiValidationError::InvalidLabel {
+                    max: MAX_API_LABEL_CHARS,
+                });
+            }
+            Ok(Some(l))
+        }
+    }
+}
+
 /// Validates and normalizes a REST API create-secret request.
 pub fn validate_create_secret_request(
     req: CreateSecretRequest,
@@ -156,42 +176,34 @@ pub fn validate_create_secret_request(
         });
     }
 
-    let label = match non_empty_trimmed(req.label) {
-        None => None,
-        Some(l) => {
-            if l.chars().count() > MAX_API_LABEL_CHARS || l.chars().any(|c| c.is_control()) {
-                return Err(ApiValidationError::InvalidLabel {
-                    max: MAX_API_LABEL_CHARS,
-                });
-            }
-            Some(l)
-        }
-    };
+    let label = validate_label(req.label)?;
 
     let channel = non_empty_trimmed(req.channel);
     let user = non_empty_trimmed(req.user);
     let email = non_empty_trimmed(req.email);
+    let web_link = req.link == Some(true);
 
-    let target = match (channel, user, email) {
-        (None, None, None) => return Err(ApiValidationError::MissingTarget),
-        (Some(c), None, None) => {
+    let target = match (channel, user, email, web_link) {
+        (None, None, None, false) => return Err(ApiValidationError::MissingTarget),
+        (Some(c), None, None, false) => {
             if !is_slack_id(&c, &['C', 'G']) {
                 return Err(ApiValidationError::InvalidChannel);
             }
             DeliveryTarget::Channel(c)
         }
-        (None, Some(u), None) => {
+        (None, Some(u), None, false) => {
             if !is_slack_id(&u, &['U', 'W']) {
                 return Err(ApiValidationError::InvalidUser);
             }
             DeliveryTarget::User(u)
         }
-        (None, None, Some(e)) => {
+        (None, None, Some(e), false) => {
             if !is_valid_email(&e) {
                 return Err(ApiValidationError::InvalidEmail);
             }
             DeliveryTarget::Email(e)
         }
+        (None, None, None, true) => DeliveryTarget::WebLink,
         _ => return Err(ApiValidationError::MultipleTargets),
     };
 
@@ -232,6 +244,15 @@ pub fn is_valid_id_hash(id_hash: &str) -> bool {
     id_hash.len() == 64 && id_hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Validates that a URL-safe base64 `secret_id` token has safe length and alphabet.
+pub fn is_valid_secret_id(secret_id: &str) -> bool {
+    let len = secret_id.len();
+    (16..=128).contains(&len)
+        && secret_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Builds Slack's `users.lookupByEmail` URL with safe query-parameter encoding.
 pub fn build_lookup_by_email_url(email: &str) -> String {
     Url::parse_with_params(
@@ -256,6 +277,7 @@ mod tests {
             channel: Some("C0123ABCD".to_string()),
             user: None,
             email: None,
+            link: None,
             expires_in_seconds: None,
             expires_at: None,
         }
@@ -419,6 +441,45 @@ mod tests {
         assert_eq!(
             url,
             "https://slack.com/api/users.lookupByEmail?email=alice%2Bops%40example.com"
+        );
+    }
+
+    #[test]
+    fn validates_web_link_target_and_secret_id() {
+        let mut link_only = base_req();
+        link_only.channel = None;
+        link_only.link = Some(true);
+        assert_eq!(
+            validate_create_secret_request(link_only, NOW)
+                .unwrap()
+                .target,
+            DeliveryTarget::WebLink
+        );
+
+        let mut link_false_with_channel = base_req();
+        link_false_with_channel.link = Some(false);
+        assert_eq!(
+            validate_create_secret_request(link_false_with_channel, NOW)
+                .unwrap()
+                .target,
+            DeliveryTarget::Channel("C0123ABCD".into())
+        );
+
+        let mut conflict = base_req();
+        conflict.link = Some(true);
+        assert_eq!(
+            validate_create_secret_request(conflict, NOW).unwrap_err(),
+            ApiValidationError::MultipleTargets
+        );
+
+        assert!(is_valid_secret_id(&"aB0-_".repeat(8)));
+        assert!(!is_valid_secret_id("short"));
+        assert!(!is_valid_secret_id(&"a".repeat(129)));
+        assert!(!is_valid_secret_id("bad+chars/here=123456"));
+        assert_eq!(validate_label(Some("  ".into())).unwrap(), None);
+        assert_eq!(
+            validate_label(Some("  DB key ".into())).unwrap(),
+            Some("DB key".into())
         );
     }
 }

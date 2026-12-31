@@ -198,10 +198,169 @@ curl -X POST {esc_origin}/api/v1/secrets \
   -H "Authorization: Bearer sm_..." \
   -H "Content-Type: application/json" \
   -d '{{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD"}}'</code></pre>
-      <p class="muted">Send to a Slack channel (<code>channel</code>), user DM (<code>user</code>), or email (<code>email</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
+      <p class="muted">Send to a Slack channel (<code>channel</code>), user DM (<code>user</code>), email (<code>email</code>), or return a bot-safe external one-time URL (<code>"link": true</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
       <p><a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
     </div>
   </main>
+</body>
+</html>"#
+    )
+}
+
+pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
+    let esc_nonce = escape_html(script_nonce);
+    let esc_ver = escape_html(version);
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/png" href="/logo.png">
+  <title>Secret Message</title>
+  <style>
+    {STYLES}
+    button.btn {{ border: 0; cursor: pointer; font: inherit; font-weight: 600; }}
+    button.btn:disabled {{ opacity: 0.6; cursor: not-allowed; }}
+    button.btn-secondary {{ cursor: pointer; font: inherit; font-weight: 600; }}
+    .secret-box {{ white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow-y: auto; }}
+    .actions {{ display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 1rem; }}
+    .label-box {{ font-weight: 600; margin: 0.5rem 0; }}
+    .hidden {{ display: none; }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <div class="brand">
+        <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
+        <h1>Secret Message</h1>
+      </div>
+      <p id="status" class="muted">Checking link status…</p>
+      <p id="label" class="label-box hidden"></p>
+      <p id="expiry" class="muted hidden" style="font-size:0.9rem;"></p>
+
+      <div id="reveal-controls" class="actions hidden">
+        <button id="reveal-btn" class="btn" type="button">Reveal Secret</button>
+      </div>
+
+      <div id="secret-container" class="hidden">
+        <pre id="secret-value" class="secret-box"></pre>
+        <div class="actions">
+          <button id="copy-btn" class="btn-secondary" type="button">Copy Secret</button>
+          <span id="copy-status" class="muted" style="font-size:0.85rem;"></span>
+        </div>
+        <p class="muted" style="font-size:0.85rem;margin-top:0.9rem;">Permanently deleted from storage — closing or refreshing this tab will erase it.</p>
+      </div>
+
+      <p class="muted" style="font-size:0.8rem;margin-top:1.5rem;">Self-hosted Secret Message · v{esc_ver}</p>
+    </div>
+  </main>
+  <script nonce="{esc_nonce}">
+  (async () => {{
+    const statusEl = document.getElementById("status");
+    const labelEl = document.getElementById("label");
+    const expiryEl = document.getElementById("expiry");
+    const revealControls = document.getElementById("reveal-controls");
+    const revealBtn = document.getElementById("reveal-btn");
+    const secretContainer = document.getElementById("secret-container");
+    const secretValueEl = document.getElementById("secret-value");
+    const copyBtn = document.getElementById("copy-btn");
+    const copyStatus = document.getElementById("copy-status");
+
+    const showMessage = (msg, cls) => {{
+      statusEl.textContent = msg;
+      statusEl.className = cls || "muted";
+    }};
+
+    const secretId = window.location.hash.replace(/^#/, "").trim();
+    if (!/^[A-Za-z0-9_-]{{16,128}}$/.test(secretId)) {{
+      showMessage("Invalid or incomplete secret link.", "warn");
+      return;
+    }}
+
+    const enc = new TextEncoder();
+    const hashBuf = await crypto.subtle.digest("SHA-256", enc.encode("secretmessage:v1:id:" + secretId));
+    const idHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+
+    let statusResp;
+    try {{
+      statusResp = await fetch("/api/s/status/" + idHash, {{ cache: "no-store" }});
+    }} catch (_e) {{
+      showMessage("Could not reach the server. Please try again.", "warn");
+      return;
+    }}
+
+    if (!statusResp.ok) {{
+      showMessage("This secret has already been viewed, revoked, or expired.", "warn");
+      return;
+    }}
+
+    const meta = await statusResp.json();
+    showMessage("A one-time secret message is waiting for you. Opening it permanently deletes it.", "ok");
+    if (meta.label) {{
+      labelEl.textContent = meta.label;
+      labelEl.classList.remove("hidden");
+    }}
+    if (typeof meta.expires_at === "number") {{
+      const dt = new Date(meta.expires_at * 1000);
+      const formatted = new Intl.DateTimeFormat(undefined, {{
+        dateStyle: "medium",
+        timeStyle: "short",
+      }}).format(dt);
+      expiryEl.textContent = "Expires " + formatted;
+      expiryEl.classList.remove("hidden");
+    }}
+    revealControls.classList.remove("hidden");
+
+    revealBtn.addEventListener("click", async () => {{
+      revealBtn.disabled = true;
+      revealBtn.textContent = "Revealing…";
+      let resp;
+      try {{
+        resp = await fetch("/api/s/reveal", {{
+          method: "POST",
+          cache: "no-store",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ secret_id: secretId }}),
+        }});
+      }} catch (_e) {{
+        revealBtn.disabled = false;
+        revealBtn.textContent = "Reveal Secret";
+        showMessage("Network error while revealing secret. Please try again.", "warn");
+        return;
+      }}
+
+      try {{ history.replaceState(null, "", "/s"); }} catch (_e) {{}}
+      revealControls.classList.add("hidden");
+
+      if (!resp.ok) {{
+        showMessage("This secret has already been viewed, revoked, or expired.", "warn");
+        return;
+      }}
+
+      const data = await resp.json();
+      showMessage("Secret revealed (permanently deleted from storage).", "ok");
+      if (data.label && labelEl.classList.contains("hidden")) {{
+        labelEl.textContent = data.label;
+        labelEl.classList.remove("hidden");
+      }}
+      secretValueEl.textContent = data.secret || "";
+      secretContainer.classList.remove("hidden");
+    }});
+
+    copyBtn.addEventListener("click", async () => {{
+      try {{
+        await navigator.clipboard.writeText(secretValueEl.textContent || "");
+        copyStatus.textContent = "Copied!";
+      }} catch (_e) {{
+        copyStatus.textContent = "Select and copy manually.";
+      }}
+    }});
+  }})();
+  </script>
 </body>
 </html>"#
     )

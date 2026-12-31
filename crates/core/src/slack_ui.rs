@@ -1,13 +1,23 @@
+use crate::api::MAX_API_LABEL_CHARS;
 use crate::crypto::MAX_SECRET_CHARS;
 use crate::slack_models::{
-    ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MODAL_CALLBACK_ID,
+    ModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
 pub const SECRET_TEXT_BLOCK_ID: &str = "secret_text_block";
 pub const SECRET_TEXT_ACTION_ID: &str = "secret_text_input";
+pub const SECRET_LABEL_BLOCK_ID: &str = "secret_label_block";
+pub const SECRET_LABEL_ACTION_ID: &str = "secret_label_input";
+pub const DELIVERY_MODE_BLOCK_ID: &str = "delivery_mode_block";
+pub const DELIVERY_MODE_ACTION_ID: &str = "delivery_mode_input";
 pub const EXPIRY_DATETIME_BLOCK_ID: &str = "expiry_datetime_block";
 pub const EXPIRY_DATETIME_ACTION_ID: &str = "expiry_datetime_input";
+
+pub const DELIVERY_SLACK: &str = "slack";
+pub const DELIVERY_WEB_NOTIFY: &str = "web_notify";
+pub const DELIVERY_WEB_SILENT: &str = "web_silent";
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
 pub const MAX_BLOCK_TEXT_CHARS: usize = 2_900;
@@ -62,6 +72,71 @@ pub fn build_create_secret_modal(response_url: &str, initial_expiry_unix: i64) -
                         "type": "plain_text",
                         "text": "Enter your secret..."
                     }
+                }
+            },
+            {
+                "type": "input",
+                "block_id": SECRET_LABEL_BLOCK_ID,
+                "optional": true,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Label (optional)"
+                },
+                "hint": {
+                    "type": "plain_text",
+                    "text": "Shown on the envelope or external link before opening. Do not put secret data here."
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": SECRET_LABEL_ACTION_ID,
+                    "max_length": MAX_API_LABEL_CHARS,
+                    "placeholder": {
+                        "type": "plain_text",
+                        "text": "e.g. Staging DB password"
+                    }
+                }
+            },
+            {
+                "type": "input",
+                "block_id": DELIVERY_MODE_BLOCK_ID,
+                "optional": false,
+                "label": {
+                    "type": "plain_text",
+                    "text": "Delivery"
+                },
+                "element": {
+                    "type": "static_select",
+                    "action_id": DELIVERY_MODE_ACTION_ID,
+                    "initial_option": {
+                        "text": {
+                            "type": "plain_text",
+                            "text": "Post in this Slack channel"
+                        },
+                        "value": DELIVERY_SLACK
+                    },
+                    "options": [
+                        {
+                            "text": {
+                                "type": "plain_text",
+                                "text": "Post in this Slack channel"
+                            },
+                            "value": DELIVERY_SLACK
+                        },
+                        {
+                            "text": {
+                                "type": "plain_text",
+                                "text": "External one-time link (DM me when opened)"
+                            },
+                            "value": DELIVERY_WEB_NOTIFY
+                        },
+                        {
+                            "text": {
+                                "type": "plain_text",
+                                "text": "External one-time link (no notification)"
+                            },
+                            "value": DELIVERY_WEB_SILENT
+                        }
+                    ]
                 }
             },
             {
@@ -175,6 +250,7 @@ fn build_envelope_attachment(
 pub fn build_secret_envelope(
     sender_user_id: &str,
     sender_user_name: &str,
+    label: Option<&str>,
     secret_id: &str,
     expires_at_unix: i64,
 ) -> Value {
@@ -195,8 +271,140 @@ pub fn build_secret_envelope(
     json!({
         "response_type": "in_channel",
         "attachments": [
-            build_envelope_attachment(&sender_label, sender_plain, None, secret_id, expires_at_unix)
+            build_envelope_attachment(&sender_label, sender_plain, label, secret_id, expires_at_unix)
         ]
+    })
+}
+
+/// Builds an ephemeral Slack response containing a newly created one-time external link.
+pub fn build_web_link_ephemeral(
+    url: &str,
+    label: Option<&str>,
+    id_hash: &str,
+    expires_at_unix: i64,
+    notify_on_open: bool,
+) -> Value {
+    let header = match label {
+        Some(l) if !l.is_empty() => format!(
+            ":link: *One-time external link ready*\n{}",
+            escape_slack_mrkdwn(l)
+        ),
+        _ => ":link: *One-time external link ready*".to_string(),
+    };
+    let notify_suffix = if notify_on_open {
+        " · You'll get a DM when opened"
+    } else {
+        ""
+    };
+
+    json!({
+        "response_type": "ephemeral",
+        "attachments": [
+            {
+                "color": ACCENT_COLOR,
+                "fallback": "One-time external link ready",
+                "blocks": [
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": format!("{header}\n`{url}`")
+                        }
+                    },
+                    {
+                        "type": "context",
+                        "elements": [
+                            {
+                                "type": "mrkdwn",
+                                "text": format!("One-time link · Expires <!date^{expires_at_unix}^{{date_pretty}} at {{time}}|timestamp {expires_at_unix}>{notify_suffix}")
+                            }
+                        ]
+                    },
+                    {
+                        "type": "actions",
+                        "elements": [
+                            {
+                                "type": "button",
+                                "style": "danger",
+                                "action_id": ACTION_REVOKE_SECRET,
+                                "text": {
+                                    "type": "plain_text",
+                                    "text": ":wastebasket: Revoke link",
+                                    "emoji": true
+                                },
+                                "value": id_hash
+                            },
+                            {
+                                "type": "button",
+                                "action_id": ACTION_DELETE_EPHEMERAL,
+                                "text": {
+                                    "type": "plain_text",
+                                    "text": "Dismiss",
+                                    "emoji": true
+                                },
+                                "value": "delete"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// Builds an ephemeral replacement message confirming whether an external link was revoked.
+pub fn build_revoked_ephemeral(revoked: bool) -> Value {
+    let (title, body, color) = if revoked {
+        (
+            ":wastebasket: External link revoked",
+            "This secret has been deleted and can no longer be opened.",
+            ACCENT_COLOR,
+        )
+    } else {
+        (
+            ":question: Link already closed",
+            "This secret was already opened, revoked, or expired.",
+            ERROR_COLOR,
+        )
+    };
+
+    json!({
+        "response_type": "ephemeral",
+        "replace_original": true,
+        "attachments": [
+            {
+                "color": color,
+                "fallback": format!("{title}: {body}"),
+                "blocks": [
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": format!("*{title}*\n{body}")
+                        }
+                    }
+                ]
+            }
+        ]
+    })
+}
+
+/// Builds a `chat.postMessage` DM notifying the sender that their external link was opened.
+pub fn build_web_opened_notification(
+    channel: &str,
+    label: Option<&str>,
+    opened_at_unix: i64,
+) -> Value {
+    let desc = match label {
+        Some(l) if !l.is_empty() => format!(" (*{}*)", escape_slack_mrkdwn(l)),
+        _ => String::new(),
+    };
+    let text = format!(
+        ":white_check_mark: Your external secret link{desc} was opened <!date^{opened_at_unix}^{{date_pretty}} at {{time}}|at timestamp {opened_at_unix}> and permanently deleted."
+    );
+    json!({
+        "channel": channel,
+        "text": text
     })
 }
 
@@ -412,7 +620,7 @@ mod tests {
 
     #[test]
     fn envelope_uses_block_kit_and_accent_color() {
-        let env = build_secret_envelope("U123", "alice", "tok_abc", 1_800_000_000);
+        let env = build_secret_envelope("U123", "alice", None, "tok_abc", 1_800_000_000);
         assert_eq!(env["response_type"], "in_channel");
         assert!(env.get("text").is_none());
         assert_eq!(
@@ -435,16 +643,52 @@ mod tests {
             .unwrap();
         assert_eq!(max_len, MAX_MODAL_INPUT_CHARS as u64);
         assert!(max_len <= 3_000);
-        assert_eq!(modal["blocks"][1]["element"]["type"], "datetimepicker");
+        assert_eq!(modal["blocks"][1]["block_id"], SECRET_LABEL_BLOCK_ID);
+        assert_eq!(modal["blocks"][2]["block_id"], DELIVERY_MODE_BLOCK_ID);
+        assert_eq!(modal["blocks"][2]["element"]["type"], "static_select");
+        assert_eq!(modal["blocks"][3]["element"]["type"], "datetimepicker");
         assert_eq!(
-            modal["blocks"][1]["element"]["initial_date_time"],
+            modal["blocks"][3]["element"]["initial_date_time"],
             1_799_282_640
         );
-        let label = modal["blocks"][1]["label"]["text"].as_str().unwrap();
+        let label = modal["blocks"][3]["label"]["text"].as_str().unwrap();
         assert!(!label.contains("UTC"));
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
+    }
+
+    #[test]
+    fn web_link_ephemeral_and_notifications_are_well_formed() {
+        let msg = build_web_link_ephemeral(
+            "https://example.workers.dev/s#abc123",
+            Some("Client <@U1> key"),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            1_800_000_000,
+            true,
+        );
+        assert_eq!(msg["response_type"], "ephemeral");
+        assert!(msg.get("text").is_none());
+        let text = msg["attachments"][0]["blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("`https://example.workers.dev/s#abc123`"));
+        assert!(text.contains("&lt;@U1&gt;"));
+        assert_eq!(
+            msg["attachments"][0]["blocks"][2]["elements"][0]["action_id"],
+            ACTION_REVOKE_SECRET
+        );
+        let ctx = msg["attachments"][0]["blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(ctx.contains("DM when opened"));
+
+        let revoked = build_revoked_ephemeral(true);
+        assert_eq!(revoked["replace_original"], true);
+        let notif = build_web_opened_notification("D123", Some("Client <!here>"), 1_800_000_000);
+        assert_eq!(notif["channel"], "D123");
+        assert!(!notif["text"].as_str().unwrap().contains("<!here>"));
+        assert!(notif["text"].as_str().unwrap().contains("&lt;!here&gt;"));
     }
 
     #[test]

@@ -5,7 +5,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), two tables (`secrets` and `api_tokens` — `migrations/0001_init.sql`, `migrations/0002_api_tokens.sql`). Zero Slack tokens, workspace credentials, or raw API tokens are ever stored in D1 (only domain-separated SHA-256 hashes of API tokens).
+- **Storage:** Cloudflare D1 (`DB` binding), two tables (`secrets` and `api_tokens` — `migrations/0001_init.sql`, `migrations/0002_api_tokens.sql`, `migrations/0003_web_links.sql`). Zero Slack tokens, workspace credentials, or raw API tokens are ever stored in D1 (only domain-separated SHA-256 hashes of API tokens).
 - **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). No OAuth v2 routes.
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
@@ -14,6 +14,9 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
   - `GET /setup` — Read-only guided setup page with a live 1-click Slack App Manifest deep link derived from the request origin. Never accepts secrets over HTTP.
   - `GET /health` — JSON health check (`{ status, version, d1, configured, missing_secrets }`).
   - `GET /logo.svg`, `GET /logo.png`, `GET /favicon.ico` — Embedded brand assets (rounded SVG logo and full-bleed 1024×1024 PNG for Slack App Icon upload).
+  - `GET /s` — Bot-safe external one-time secret reveal page (nonce CSP, `no-store`, `noindex`; reads `#<secret_id>` fragment client-side only).
+  - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it.
+  - `POST /api/s/reveal` — Atomically burns and decrypts a web-link secret by `secret_id` (optionally triggers a Slack DM alert if enabled by the sender).
   - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`).
   - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`).
   - `POST /api/v1/secrets` — Bearer-authenticated REST endpoint to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`). Sender attribution always comes from the token's registered `name` in D1.

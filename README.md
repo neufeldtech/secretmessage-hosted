@@ -90,7 +90,8 @@ Switching between prebuilt releases and custom source builds at any time keeps t
     -H "Content-Type: application/json" \
     -d '{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD","expires_in_seconds":3600}'
   ```
-  Targets: pass exactly one of `channel` (`C...`/`G...`), `user` (`U...`/`W...`), or `email`. Optional `expires_in_seconds` or `expires_at` (up to 30 days; default 7 days).
+  Targets: pass exactly one of `channel` (`C...`/`G...`), `user` (`U...`/`W...`), `email`, or `"link": true` (returns a bot-safe external URL `https://<worker>/s#<secret_id>`). Optional `label`, `expires_in_seconds`, or `expires_at` (up to 30 days; default 7 days).
+- **External one-time web links (`/s#<secret_id>`):** Choose **External one-time link** in `/secret` (with optional DM alert when opened and an ephemeral **Revoke link** button) or pass `"link": true` to `POST /api/v1/secrets`. The `secret_id` stays in the URL `#fragment` (never sent on `GET /s` or logged), and the page verifies status via SHA-256 `id_hash` before waiting for an explicit **Reveal Secret** click — so link-preview bots and email scanners never burn the secret.
 - **Automatic cleanup:** Daily Cron Trigger (`0 3 * * *` UTC) deletes expired rows from D1.
 - **Block Kit UI:** Modern Block Kit modal (up to 3,000 chars in modal, up to 10,000 chars via inline `/secret`, local-timezone expiry date/time picker up to 30 days), colored envelope attachment, and chunked `plain_text` ephemeral reveal (`emoji: false`, preventing accidental `@here` pings or formatting bugs).
 
