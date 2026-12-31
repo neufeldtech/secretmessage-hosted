@@ -719,10 +719,12 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
         Err(_) => return Response::error("Internal Server Error", 500),
     };
     let nonce = hex_encode_16(nonce_bytes);
+    let effective_team_id = allowed_team_id(env).or_else(|| state.team_id.clone());
     let model = UpgradePageModel {
         origin: &origin,
         command: &command,
         version: APP_VERSION,
+        team_id: effective_team_id.as_deref(),
         app_id: state.app_id.as_deref(),
         granted_scopes: &granted_scopes,
         evaluation: &eval,

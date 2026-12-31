@@ -8,6 +8,7 @@ pub struct UpgradePageModel<'a> {
     pub origin: &'a str,
     pub command: &'a str,
     pub version: &'a str,
+    pub team_id: Option<&'a str>,
     pub app_id: Option<&'a str>,
     pub granted_scopes: &'a [String],
     pub evaluation: &'a UpgradeEvaluation,
@@ -421,8 +422,8 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
     let esc_yaml = escape_html(&manifest_yaml);
     let esc_nonce = escape_html(script_nonce);
     let esc_ver = escape_html(model.version);
-    let esc_manifest_url = escape_html(&slack_app_manifest_url(model.app_id));
-    let esc_oauth_url = escape_html(&slack_app_oauth_url(model.app_id));
+    let esc_manifest_url = escape_html(&slack_app_manifest_url(model.team_id, model.app_id));
+    let esc_oauth_url = escape_html(&slack_app_oauth_url(model.team_id, model.app_id));
     let esc_origin = escape_html(origin);
 
     let overall_badge = if model.token_disconnected {

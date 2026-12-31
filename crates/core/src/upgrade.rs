@@ -316,17 +316,34 @@ pub fn is_valid_slack_app_id(raw: &str) -> bool {
         && raw.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-pub fn slack_app_manifest_url(app_id: Option<&str>) -> String {
-    match app_id.map(str::trim).filter(|s| is_valid_slack_app_id(s)) {
-        Some(id) => format!("https://api.slack.com/apps/{id}/app-manifest"),
-        None => "https://api.slack.com/apps".to_string(),
+/// Validates a Slack workspace/team or enterprise ID (e.g. `T0BCJDZ8Q`).
+pub fn is_valid_slack_team_id(raw: &str) -> bool {
+    (raw.starts_with('T') || raw.starts_with('E'))
+        && (5..=32).contains(&raw.len())
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn slack_app_manifest_url(team_id: Option<&str>, app_id: Option<&str>) -> String {
+    match (
+        team_id.map(str::trim).filter(|s| is_valid_slack_team_id(s)),
+        app_id.map(str::trim).filter(|s| is_valid_slack_app_id(s)),
+    ) {
+        (Some(tid), Some(aid)) => {
+            format!("https://app.slack.com/app-settings/{tid}/{aid}/app-manifest")
+        }
+        (None, Some(aid)) => format!("https://api.slack.com/apps/{aid}/app-manifest"),
+        _ => "https://api.slack.com/apps".to_string(),
     }
 }
 
-pub fn slack_app_oauth_url(app_id: Option<&str>) -> String {
-    match app_id.map(str::trim).filter(|s| is_valid_slack_app_id(s)) {
-        Some(id) => format!("https://api.slack.com/apps/{id}/oauth"),
-        None => "https://api.slack.com/apps".to_string(),
+pub fn slack_app_oauth_url(team_id: Option<&str>, app_id: Option<&str>) -> String {
+    match (
+        team_id.map(str::trim).filter(|s| is_valid_slack_team_id(s)),
+        app_id.map(str::trim).filter(|s| is_valid_slack_app_id(s)),
+    ) {
+        (Some(tid), Some(aid)) => format!("https://app.slack.com/app-settings/{tid}/{aid}/oauth"),
+        (None, Some(aid)) => format!("https://api.slack.com/apps/{aid}/oauth"),
+        _ => "https://api.slack.com/apps".to_string(),
     }
 }
 
@@ -477,15 +494,23 @@ mod tests {
         assert!(url.contains("commands%2Cchat%3Awrite%2Cim%3Awrite%2Cusers%3Aread.email"));
 
         assert_eq!(
-            slack_app_manifest_url(Some("A0123ABCD")),
+            slack_app_manifest_url(Some("T0BCJDZ8Q"), Some("A0D0S3AL1CP")),
+            "https://app.slack.com/app-settings/T0BCJDZ8Q/A0D0S3AL1CP/app-manifest"
+        );
+        assert_eq!(
+            slack_app_manifest_url(None, Some("A0123ABCD")),
             "https://api.slack.com/apps/A0123ABCD/app-manifest"
         );
         assert_eq!(
-            slack_app_manifest_url(Some("invalid/path")),
+            slack_app_manifest_url(Some("bad/team"), Some("invalid/path")),
             "https://api.slack.com/apps"
         );
         assert_eq!(
-            slack_app_oauth_url(Some("A0123ABCD")),
+            slack_app_oauth_url(Some("T0BCJDZ8Q"), Some("A0D0S3AL1CP")),
+            "https://app.slack.com/app-settings/T0BCJDZ8Q/A0D0S3AL1CP/oauth"
+        );
+        assert_eq!(
+            slack_app_oauth_url(None, Some("A0123ABCD")),
             "https://api.slack.com/apps/A0123ABCD/oauth"
         );
         assert_eq!(
