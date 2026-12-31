@@ -10,8 +10,8 @@ pub use crypto::{
     MIN_PEPPER_LEN, NONCE_LEN, SECRET_ID_RANDOM_LEN,
 };
 pub use expiry::{
-    default_expiry, format_utc_date, parse_expiry_date_eod_utc, ExpiryError, DEFAULT_EXPIRY_DAYS,
-    MAX_EXPIRY_DAYS,
+    default_expiry, default_modal_expiry, validate_expiry_timestamp, ExpiryError,
+    DEFAULT_EXPIRY_DAYS, MAX_EXPIRY_DAYS,
 };
 pub use manifest::{build_manifest_deep_link, normalize_command, render_slack_manifest_yaml};
 pub use slack_models::{

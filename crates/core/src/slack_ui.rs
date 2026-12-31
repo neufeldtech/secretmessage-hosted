@@ -6,8 +6,8 @@ use serde_json::{json, Map, Value};
 
 pub const SECRET_TEXT_BLOCK_ID: &str = "secret_text_block";
 pub const SECRET_TEXT_ACTION_ID: &str = "secret_text_input";
-pub const EXPIRY_DATE_BLOCK_ID: &str = "expiry_date_block";
-pub const EXPIRY_DATE_ACTION_ID: &str = "expiry_date_input";
+pub const EXPIRY_DATETIME_BLOCK_ID: &str = "expiry_datetime_block";
+pub const EXPIRY_DATETIME_ACTION_ID: &str = "expiry_datetime_input";
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
 pub const MAX_BLOCK_TEXT_CHARS: usize = 2_900;
@@ -19,7 +19,7 @@ const ACCENT_COLOR: &str = "#F38020";
 const ERROR_COLOR: &str = "#E01E5A";
 
 /// Builds the Block Kit modal opened when `/secret` is invoked without inline text.
-pub fn build_create_secret_modal(response_url: &str, initial_date: &str) -> Value {
+pub fn build_create_secret_modal(response_url: &str, initial_expiry_unix: i64) -> Value {
     let private_metadata = serde_json::to_string(&ModalMetadata {
         response_url: response_url.to_string(),
     })
@@ -66,20 +66,20 @@ pub fn build_create_secret_modal(response_url: &str, initial_date: &str) -> Valu
             },
             {
                 "type": "input",
-                "block_id": EXPIRY_DATE_BLOCK_ID,
+                "block_id": EXPIRY_DATETIME_BLOCK_ID,
                 "optional": false,
                 "label": {
                     "type": "plain_text",
-                    "text": "Expiry date (UTC)"
+                    "text": "Expires at"
                 },
                 "hint": {
                     "type": "plain_text",
-                    "text": "Unopened secrets expire at 23:59 UTC (maximum 30 days from today)."
+                    "text": "Uses your local timezone. Unopened secrets auto-delete after this time (max 30 days)."
                 },
                 "element": {
-                    "type": "datepicker",
-                    "action_id": EXPIRY_DATE_ACTION_ID,
-                    "initial_date": initial_date
+                    "type": "datetimepicker",
+                    "action_id": EXPIRY_DATETIME_ACTION_ID,
+                    "initial_date_time": initial_expiry_unix
                 }
             }
         ]
@@ -372,13 +372,20 @@ mod tests {
 
     #[test]
     fn modal_sets_max_length_and_metadata() {
-        let modal = build_create_secret_modal("https://hooks.slack.com/commands/1", "2027-01-06");
+        let modal = build_create_secret_modal("https://hooks.slack.com/commands/1", 1_799_282_640);
         assert_eq!(modal["callback_id"], MODAL_CALLBACK_ID);
         let max_len = modal["blocks"][0]["element"]["max_length"]
             .as_u64()
             .unwrap();
         assert_eq!(max_len, MAX_MODAL_INPUT_CHARS as u64);
         assert!(max_len <= 3_000);
+        assert_eq!(modal["blocks"][1]["element"]["type"], "datetimepicker");
+        assert_eq!(
+            modal["blocks"][1]["element"]["initial_date_time"],
+            1_799_282_640
+        );
+        let label = modal["blocks"][1]["label"]["text"].as_str().unwrap();
+        assert!(!label.contains("UTC"));
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");

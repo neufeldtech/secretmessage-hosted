@@ -80,7 +80,7 @@ Switching between prebuilt releases and custom source builds at any time keeps t
 - **SSRF & replay protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window. Outbound `response_url` posts strictly require `https://hooks.slack.com/`.
 - **Minimal Slack scope:** Only `commands` bot scope is requested. No OAuth routes, no `teams` table, no workspace tokens in D1.
 - **Automatic cleanup:** Daily Cron Trigger (`0 3 * * *` UTC) deletes expired rows from D1.
-- **Block Kit UI:** Modern Block Kit modal (up to 3,000 chars in modal, up to 10,000 chars via inline `/secret`, UTC expiry datepicker up to 30 days), colored envelope attachment, and chunked `plain_text` ephemeral reveal (`emoji: false`, preventing accidental `@here` pings or formatting bugs).
+- **Block Kit UI:** Modern Block Kit modal (up to 3,000 chars in modal, up to 10,000 chars via inline `/secret`, local-timezone expiry date/time picker up to 30 days), colored envelope attachment, and chunked `plain_text` ephemeral reveal (`emoji: false`, preventing accidental `@here` pings or formatting bugs).
 
 ---
 

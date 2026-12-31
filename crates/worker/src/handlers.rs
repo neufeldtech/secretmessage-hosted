@@ -7,13 +7,14 @@ use crate::html::{render_home_page, render_setup_page};
 use crate::slack_http::{open_modal, post_response_url};
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
-    EXPIRY_DATE_ACTION_ID, EXPIRY_DATE_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
+    EXPIRY_DATETIME_ACTION_ID, EXPIRY_DATETIME_BLOCK_ID, SECRET_TEXT_ACTION_ID,
+    SECRET_TEXT_BLOCK_ID,
 };
 use secretmessage_core::{
     build_create_secret_modal, build_delete_original, build_error_ephemeral,
     build_modal_validation_errors, build_revealed_secret_ephemeral, build_secret_envelope,
-    decrypt_v1, default_expiry, encode_secret_id, encrypt_v1, extract_interaction_payload,
-    format_utc_date, hash_secret_id, parse_expiry_date_eod_utc, parse_slash_command,
+    decrypt_v1, default_expiry, default_modal_expiry, encode_secret_id, encrypt_v1,
+    extract_interaction_payload, hash_secret_id, parse_slash_command, validate_expiry_timestamp,
     validate_response_url, verify_slack_signature, InteractionPayload, ModalMetadata,
     ACTION_DELETE_EPHEMERAL, ACTION_READ_SECRET, MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN,
     SECRET_ID_RANDOM_LEN,
@@ -273,8 +274,8 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     let now = now_unix_secs();
 
     if cmd.text.trim().is_empty() {
-        let initial_date = format_utc_date(default_expiry(now));
-        let modal = build_create_secret_modal(&cmd.response_url, &initial_date);
+        let initial_expiry = default_modal_expiry(now);
+        let modal = build_create_secret_modal(&cmd.response_url, initial_expiry);
         if let Err(err) = open_modal(&secrets.bot_token, &cmd.trigger_id, &modal).await {
             log_error("open_modal_failed", json!({ "error": err.to_string() }));
             return Response::from_json(&build_error_ephemeral(
@@ -408,22 +409,21 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 )]));
             }
 
-            let expires_at =
-                match view.get_selected_date(EXPIRY_DATE_BLOCK_ID, EXPIRY_DATE_ACTION_ID) {
-                    Some(date_str) if !date_str.trim().is_empty() => {
-                        match parse_expiry_date_eod_utc(&date_str, now) {
-                            Ok(ts) => ts,
-                            Err(err) => {
-                                let msg = err.to_string();
-                                return Response::from_json(&build_modal_validation_errors(&[(
-                                    EXPIRY_DATE_BLOCK_ID,
-                                    &msg,
-                                )]));
-                            }
-                        }
+            let expires_at = match view
+                .get_selected_date_time(EXPIRY_DATETIME_BLOCK_ID, EXPIRY_DATETIME_ACTION_ID)
+            {
+                Some(ts) => match validate_expiry_timestamp(ts, now) {
+                    Ok(valid) => valid,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        return Response::from_json(&build_modal_validation_errors(&[(
+                            EXPIRY_DATETIME_BLOCK_ID,
+                            &msg,
+                        )]));
                     }
-                    _ => default_expiry(now),
-                };
+                },
+                None => default_expiry(now),
+            };
 
             let meta: ModalMetadata = match serde_json::from_str(&view.private_metadata) {
                 Ok(m) => m,

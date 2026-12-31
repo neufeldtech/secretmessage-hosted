@@ -90,15 +90,15 @@ impl ViewPayload {
             .map(ToOwned::to_owned)
     }
 
-    pub fn get_selected_date(&self, block_id: &str, action_id: &str) -> Option<String> {
-        self.state
+    pub fn get_selected_date_time(&self, block_id: &str, action_id: &str) -> Option<i64> {
+        let val = self
+            .state
             .as_ref()?
             .values
             .get(block_id)?
             .get(action_id)?
-            .get("selected_date")?
-            .as_str()
-            .map(ToOwned::to_owned)
+            .get("selected_date_time")?;
+        val.as_i64().or_else(|| val.as_f64().map(|f| f as i64))
     }
 }
 
@@ -244,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_view_submission_payload_and_nullable_date() {
+    fn parses_view_submission_payload_and_datetime() {
         let payload = serde_json::json!({
             "type": "view_submission",
             "team": { "id": "T123" },
@@ -257,8 +257,8 @@ mod tests {
                         "secret_text_block": {
                             "secret_text_input": { "type": "plain_text_input", "value": "my secret" }
                         },
-                        "expiry_date_block": {
-                            "expiry_date_input": { "type": "datepicker", "selected_date": null }
+                        "expiry_datetime_block": {
+                            "expiry_datetime_input": { "type": "datetimepicker", "selected_date_time": 1_799_282_640 }
                         }
                     }
                 }
@@ -277,7 +277,39 @@ mod tests {
                     Some("my secret")
                 );
                 assert_eq!(
-                    view.get_selected_date("expiry_date_block", "expiry_date_input"),
+                    view.get_selected_date_time("expiry_datetime_block", "expiry_datetime_input"),
+                    Some(1_799_282_640)
+                );
+            }
+            _ => panic!("expected ViewSubmission"),
+        }
+
+        let null_payload = serde_json::json!({
+            "type": "view_submission",
+            "team": { "id": "T123" },
+            "user": { "id": "U456", "name": "Alice" },
+            "view": {
+                "callback_id": MODAL_CALLBACK_ID,
+                "private_metadata": "{\"response_url\":\"https://hooks.slack.com/commands/T123/1/a\"}",
+                "state": {
+                    "values": {
+                        "secret_text_block": {
+                            "secret_text_input": { "type": "plain_text_input", "value": "my secret" }
+                        },
+                        "expiry_datetime_block": {
+                            "expiry_datetime_input": { "type": "datetimepicker", "selected_date_time": null }
+                        }
+                    }
+                }
+            }
+        });
+        let null_form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("payload", &null_payload.to_string())
+            .finish();
+        match extract_interaction_payload(&null_form).unwrap() {
+            InteractionPayload::ViewSubmission { view, .. } => {
+                assert_eq!(
+                    view.get_selected_date_time("expiry_datetime_block", "expiry_datetime_input"),
                     None
                 );
             }
