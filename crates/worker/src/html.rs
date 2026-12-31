@@ -17,12 +17,14 @@ fn escape_html(input: &str) -> String {
 }
 
 const STYLES: &str = r#"
-  :root { color-scheme: light dark; --accent: #6D5692; --ok: #1a7f37; --warn: #9a6700; --bg: #f6f7f9; --card: #ffffff; --fg: #1f2328; --muted: #59636e; --border: #d0d7de; }
+  :root { color-scheme: light dark; --accent: #F38020; --ok: #1a7f37; --warn: #9a6700; --bg: #f6f7f9; --card: #ffffff; --fg: #1f2328; --muted: #59636e; --border: #d0d7de; }
   @media (prefers-color-scheme: dark) { :root { --bg: #0d1117; --card: #161b22; --fg: #e6edf3; --muted: #8b949e; --border: #30363d; --ok: #3fb950; --warn: #d29922; } }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 2rem 1rem; line-height: 1.5; }
   main { max-width: 760px; margin: 0 auto; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; margin-bottom: 1.25rem; }
-  h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
+  .brand { display: flex; align-items: center; gap: 0.85rem; margin-bottom: 0.5rem; }
+  .brand img { width: 44px; height: 44px; border-radius: 10px; flex-shrink: 0; }
+  h1 { margin: 0; font-size: 1.6rem; }
   h2 { margin: 0 0 0.75rem; font-size: 1.15rem; }
   .muted { color: var(--muted); }
   .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.82rem; font-weight: 600; border: 1px solid currentColor; }
@@ -30,6 +32,9 @@ const STYLES: &str = r#"
   .warn { color: var(--warn); }
   .btn { display: inline-block; background: var(--accent); color: #fff; text-decoration: none; padding: 0.65rem 1.1rem; border-radius: 8px; font-weight: 600; }
   .btn:hover { opacity: 0.92; }
+  .btn-secondary { display: inline-block; background: transparent; color: var(--fg); border: 1px solid var(--border); text-decoration: none; padding: 0.6rem 1rem; border-radius: 8px; font-weight: 600; }
+  .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+  .icon-row { display: flex; align-items: center; gap: 0.85rem; margin-top: 0.75rem; }
   pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; overflow-x: auto; font-size: 0.85rem; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
   ul { padding-left: 1.25rem; margin: 0.5rem 0; }
@@ -59,13 +64,18 @@ pub fn render_home_page(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/png" href="/logo.png">
   <title>Secret Message</title>
   <style>{STYLES}</style>
 </head>
 <body>
   <main>
     <div class="card">
-      <h1>Secret Message {badge}</h1>
+      <div class="brand">
+        <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
+        <h1>Secret Message {badge}</h1>
+      </div>
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
       <p>Use <code>{esc_cmd}</code> in Slack to open the secret modal, or <code>{esc_cmd} your secret</code> to send inline.</p>
       <p><a class="btn" href="/setup">Open Setup Guide</a> &nbsp; <a href="/health">Health JSON</a></p>
@@ -124,13 +134,18 @@ pub fn render_setup_page(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/png" href="/logo.png">
   <title>Secret Message Setup</title>
   <style>{STYLES}</style>
 </head>
 <body>
   <main>
     <div class="card">
-      <h1>Secret Message Setup</h1>
+      <div class="brand">
+        <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
+        <h1>Secret Message Setup</h1>
+      </div>
       <p class="muted">Single-workspace Cloudflare Workers install (v{esc_ver}). This page is read-only and never accepts secrets over HTTP.</p>
       <ul>
         {d1_line}
@@ -143,6 +158,10 @@ pub fn render_setup_page(
       <p>Click below to open Slack with a pre-filled single-workspace manifest pointing at <code>{esc_origin}</code> and slash command <code>{esc_cmd}</code> (requests only the minimal <code>commands</code> scope).</p>
       <p><a class="btn" href="{esc_link}" target="_blank" rel="noopener noreferrer">Create Slack App from Manifest</a></p>
       <p class="muted">After creating the app, click <strong>Install to Workspace</strong> → <strong>Allow</strong>.</p>
+      <div class="icon-row">
+        <a class="btn-secondary" href="/logo.png" download="secretmessage-icon.png">Download Slack App Icon (PNG)</a>
+        <span class="muted" style="font-size:0.85rem;">Slack manifests can't set an icon URL automatically — upload this PNG under <strong>Basic Information → Display Information → App Icon &amp; Preview</strong> (background color <code>#F38020</code> is already set).</span>
+      </div>
       <details>
         <summary>Show raw manifest YAML</summary>
         <pre><code>{esc_yaml}</code></pre>

@@ -13,6 +13,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
   - `GET /` — Minimal status page.
   - `GET /setup` — Read-only guided setup page with a live 1-click Slack App Manifest deep link derived from the request origin. Never accepts secrets over HTTP.
   - `GET /health` — JSON health check (`{ status, version, d1, configured, missing_secrets }`).
+  - `GET /logo.svg`, `GET /logo.png`, `GET /favicon.ico` — Embedded brand assets (rounded SVG logo and full-bleed 1024×1024 PNG for Slack App Icon upload).
   - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`).
   - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`).
 
@@ -80,6 +81,7 @@ Ask the human to:
 3. Copy these **two values** (or set them themselves using the commands on `/setup`):
    - **Signing Secret** (*Basic Information → App Credentials*)
    - **Bot User OAuth Token** (*OAuth & Permissions → starts with `xoxb-`*)
+4. Optionally download `<WORKER_URL>/logo.png` (or `assets/logo.png`) and upload it under **Basic Information → Display Information → App Icon & Preview** (Slack App Manifests cannot specify an icon URL).
 
 ### Step 6: Set the Two Slack Secrets (via stdin)
 Once provided (or run directly by the user):

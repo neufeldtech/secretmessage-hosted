@@ -23,6 +23,8 @@ use worker::{Context, Env, Method, Request, Response, Result};
 
 const MAX_SLASH_BODY_BYTES: usize = 64 * 1024;
 const MAX_INTERACTIVE_BODY_BYTES: usize = 128 * 1024;
+const LOGO_SVG: &str = include_str!("../../../assets/logo.svg");
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo.png");
 
 enum BodyReadError {
     TooLarge,
@@ -63,8 +65,30 @@ fn html_page(body: String) -> Result<Response> {
     let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
     let _ = resp.headers_mut().set(
         "Content-Security-Policy",
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
     );
+    Ok(resp)
+}
+
+fn svg_asset(body: &str) -> Result<Response> {
+    let mut resp = Response::ok(body)?;
+    let _ = resp
+        .headers_mut()
+        .set("Content-Type", "image/svg+xml; charset=utf-8");
+    let _ = resp
+        .headers_mut()
+        .set("Cache-Control", "public, max-age=86400");
+    let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
+    Ok(resp)
+}
+
+fn png_asset(bytes: &[u8]) -> Result<Response> {
+    let mut resp = Response::from_bytes(bytes.to_vec())?;
+    let _ = resp.headers_mut().set("Content-Type", "image/png");
+    let _ = resp
+        .headers_mut()
+        .set("Cache-Control", "public, max-age=86400");
+    let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
     Ok(resp)
 }
 
@@ -133,6 +157,9 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
         (Method::Get, "/") => handle_home(&req, &env).await,
         (Method::Get, "/setup") => handle_setup(&req, &env).await,
         (Method::Get, "/health") => handle_health(&env).await,
+        (Method::Get, "/logo.svg") => svg_asset(LOGO_SVG),
+        (Method::Get, "/logo.png") => png_asset(LOGO_PNG),
+        (Method::Get, "/favicon.ico") => png_asset(LOGO_PNG),
         (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
         (Method::Post, "/interactive") => handle_interactive(&mut req, &env, &ctx).await,
         _ => Response::error("Not Found", 404),

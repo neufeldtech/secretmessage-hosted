@@ -1,4 +1,4 @@
-# Secret Message (Self-Hosted)
+# <img src="assets/logo.svg" width="32" align="absmiddle" alt="Secret Message logo" /> Secret Message (Self-Hosted)
 
 Send one-time, self-destructing secret messages in Slack — rewritten in **Rust**, running natively on **Cloudflare Workers + D1**, and designed to run comfortably on the **Cloudflare Workers Free plan**.
 
@@ -28,7 +28,7 @@ steps when my Worker /setup URL is ready, then verify with scripts/doctor.sh.
    ```bash
    openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY
    ```
-3. Visit `https://<your-worker>.workers.dev/setup` and click **Create Slack App from Manifest**.
+3. Visit `https://<your-worker>.workers.dev/setup` and click **Create Slack App from Manifest**. *(Optional: download the bot icon from `https://<your-worker>.workers.dev/logo.png` or `assets/logo.png` and upload it under **Basic Information → Display Information → App Icon & Preview** — Slack manifests can't set an icon URL automatically.)*
 4. Install the app to your Slack workspace and set the 2 Slack secrets:
    ```bash
    npx wrangler secret put SLACK_SIGNING_SECRET

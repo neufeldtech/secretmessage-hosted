@@ -15,7 +15,7 @@ pub const MAX_BLOCK_TEXT_CHARS: usize = 2_900;
 /// Slack's hard maximum character length for modal `plain_text_input` elements.
 pub const MAX_MODAL_INPUT_CHARS: usize = 3_000;
 
-const ACCENT_COLOR: &str = "#6D5692";
+const ACCENT_COLOR: &str = "#F38020";
 const ERROR_COLOR: &str = "#E01E5A";
 
 /// Builds the Block Kit modal opened when `/secret` is invoked without inline text.
@@ -363,7 +363,7 @@ mod tests {
             env["attachments"][0]["fallback"],
             "alice sent a secret message"
         );
-        assert_eq!(env["attachments"][0]["color"], "#6D5692");
+        assert_eq!(env["attachments"][0]["color"], "#F38020");
         let blocks = env["attachments"][0]["blocks"].as_array().unwrap();
         assert_eq!(blocks[1]["type"], "actions");
         assert_eq!(blocks[1]["elements"][0]["action_id"], ACTION_READ_SECRET);
