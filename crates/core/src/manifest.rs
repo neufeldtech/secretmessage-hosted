@@ -19,7 +19,7 @@ pub fn render_slack_manifest_yaml(base_url: &str, command: &str) -> String {
         r##"display_information:
   name: Secret Message
   description: Send one-time self-destructing secret messages in Slack
-  background_color: "#F38020"
+  background_color: "#5E3EA8"
 features:
   bot_user:
     display_name: Secret Message
@@ -83,7 +83,7 @@ mod tests {
     fn renders_minimal_single_workspace_manifest() {
         let yaml = render_slack_manifest_yaml("https://secret.example.workers.dev/", "/secret");
         assert!(yaml.contains("url: https://secret.example.workers.dev/slash"));
-        assert!(yaml.contains("background_color: \"#F38020\""));
+        assert!(yaml.contains("background_color: \"#5E3EA8\""));
         assert!(yaml.contains("request_url: https://secret.example.workers.dev/interactive"));
         assert!(yaml.contains("- commands"));
         assert!(!yaml.contains("redirect_urls"));

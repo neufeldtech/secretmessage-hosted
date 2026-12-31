@@ -160,7 +160,7 @@ pub fn render_setup_page(
       <p class="muted">After creating the app, click <strong>Install to Workspace</strong> → <strong>Allow</strong>.</p>
       <div class="icon-row">
         <a class="btn-secondary" href="/logo.png" download="secretmessage-icon.png">Download Slack App Icon (PNG)</a>
-        <span class="muted" style="font-size:0.85rem;">Slack manifests can't set an icon URL automatically — upload this PNG under <strong>Basic Information → Display Information → App Icon &amp; Preview</strong> (background color <code>#F38020</code> is already set).</span>
+        <span class="muted" style="font-size:0.85rem;">Slack manifests can't set an icon URL automatically — upload this PNG under <strong>Basic Information → Display Information → App Icon &amp; Preview</strong> (background color <code>#5E3EA8</code> is already set).</span>
       </div>
       <details>
         <summary>Show raw manifest YAML</summary>
