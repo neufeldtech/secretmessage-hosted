@@ -23,12 +23,16 @@ pub async fn post_response_url(response_url: &str, payload: &Value) -> Result<()
     let req = Request::new_with_init(response_url, &init)?;
     let mut resp = Fetch::Request(req).send().await?;
     let status = resp.status_code();
-    let _ = resp.text().await;
+    let body_text = resp.text().await.unwrap_or_default();
 
     if !(200..300).contains(&status) {
-        return Err(Error::RustError(format!(
-            "Slack response_url returned HTTP {status}"
-        )));
+        let snippet: String = body_text.trim().chars().take(200).collect();
+        let msg = if snippet.is_empty() {
+            format!("Slack response_url returned HTTP {status}")
+        } else {
+            format!("Slack response_url returned HTTP {status}: {snippet}")
+        };
+        return Err(Error::RustError(msg));
     }
     Ok(())
 }
@@ -68,9 +72,26 @@ pub async fn open_modal(bot_token: &str, trigger_id: &str, view: &Value) -> Resu
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("unknown_error");
-        return Err(Error::RustError(format!(
-            "Slack views.open failed: {slack_err}"
-        )));
+        let details: String = parsed
+            .get("response_metadata")
+            .and_then(|m| m.get("messages"))
+            .and_then(Value::as_array)
+            .map(|msgs| {
+                msgs.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default()
+            .chars()
+            .take(300)
+            .collect();
+        let msg = if details.is_empty() {
+            format!("Slack views.open failed: {slack_err}")
+        } else {
+            format!("Slack views.open failed: {slack_err} ({details})")
+        };
+        return Err(Error::RustError(msg));
     }
     Ok(())
 }

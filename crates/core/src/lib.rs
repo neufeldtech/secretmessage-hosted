@@ -22,6 +22,6 @@ pub use slack_models::{
 pub use slack_ui::{
     build_create_secret_modal, build_delete_original, build_error_ephemeral,
     build_modal_validation_errors, build_revealed_secret_ephemeral, build_secret_envelope,
-    chunk_secret_text, MAX_BLOCK_TEXT_CHARS,
+    chunk_secret_text, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
 };
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};

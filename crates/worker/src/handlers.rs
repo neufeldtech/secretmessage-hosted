@@ -481,7 +481,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
 
             match action.action_id.as_str() {
                 ACTION_READ_SECRET => {
-                    let followup = match action.value.filter(|s| !s.is_empty()) {
+                    let mut followup = match action.value.filter(|s| !s.is_empty()) {
                         None => build_error_ephemeral(
                             ":question: Secret not found",
                             "This secret has already been retrieved or has expired.",
@@ -547,18 +547,21 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         }
                     };
 
+                    // Never overwrite the public channel envelope with a private reveal or error.
+                    followup["replace_original"] = json!(false);
+
                     ctx.wait_until(async move {
+                        if let Err(err) = post_response_url(&response_url, &followup).await {
+                            log_error(
+                                "read_post_reveal_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                        }
                         if let Err(err) =
                             post_response_url(&response_url, &build_delete_original()).await
                         {
                             log_error(
                                 "read_delete_original_failed",
-                                json!({ "error": err.to_string() }),
-                            );
-                        }
-                        if let Err(err) = post_response_url(&response_url, &followup).await {
-                            log_error(
-                                "read_post_reveal_failed",
                                 json!({ "error": err.to_string() }),
                             );
                         }

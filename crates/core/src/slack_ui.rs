@@ -12,6 +12,9 @@ pub const EXPIRY_DATE_ACTION_ID: &str = "expiry_date_input";
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
 pub const MAX_BLOCK_TEXT_CHARS: usize = 2_900;
 
+/// Slack's hard maximum character length for modal `plain_text_input` elements.
+pub const MAX_MODAL_INPUT_CHARS: usize = 3_000;
+
 const ACCENT_COLOR: &str = "#6D5692";
 const ERROR_COLOR: &str = "#E01E5A";
 
@@ -48,13 +51,13 @@ pub fn build_create_secret_modal(response_url: &str, initial_date: &str) -> Valu
                 },
                 "hint": {
                     "type": "plain_text",
-                    "text": format!("Max {} characters. Deleted immediately after being read once.", MAX_SECRET_CHARS)
+                    "text": format!("Max {} characters (up to {} via inline command). Deleted immediately after being read once.", MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS)
                 },
                 "element": {
                     "type": "plain_text_input",
                     "action_id": SECRET_TEXT_ACTION_ID,
                     "multiline": true,
-                    "max_length": MAX_SECRET_CHARS,
+                    "max_length": MAX_MODAL_INPUT_CHARS,
                     "placeholder": {
                         "type": "plain_text",
                         "text": "Enter your secret..."
@@ -121,10 +124,10 @@ pub fn build_secret_envelope(
 
     json!({
         "response_type": "in_channel",
-        "text": fallback,
         "attachments": [
             {
                 "color": ACCENT_COLOR,
+                "fallback": fallback,
                 "blocks": [
                     {
                         "type": "section",
@@ -214,10 +217,11 @@ pub fn build_revealed_secret_ephemeral(secret_text: &str) -> Value {
 
     json!({
         "response_type": "ephemeral",
-        "text": "Secret message",
+        "replace_original": false,
         "attachments": [
             {
                 "color": ACCENT_COLOR,
+                "fallback": "Secret message",
                 "blocks": blocks
             }
         ]
@@ -228,10 +232,10 @@ pub fn build_revealed_secret_ephemeral(secret_text: &str) -> Value {
 pub fn build_error_ephemeral(title: &str, message: &str) -> Value {
     json!({
         "response_type": "ephemeral",
-        "text": title,
         "attachments": [
             {
                 "color": ERROR_COLOR,
+                "fallback": format!("{title}: {message}"),
                 "blocks": [
                     {
                         "type": "section",
@@ -333,6 +337,9 @@ mod tests {
         let secret = format!("<!channel> *bold* {}", "x".repeat(9_900));
         let msg = build_revealed_secret_ephemeral(&secret);
         assert_eq!(msg["response_type"], "ephemeral");
+        assert_eq!(msg["replace_original"], false);
+        assert!(msg.get("text").is_none());
+        assert_eq!(msg["attachments"][0]["fallback"], "Secret message");
 
         let blocks = msg["attachments"][0]["blocks"].as_array().unwrap();
         let mut reconstructed = String::new();
@@ -351,6 +358,11 @@ mod tests {
     fn envelope_uses_block_kit_and_accent_color() {
         let env = build_secret_envelope("U123", "alice", "tok_abc", 1_800_000_000);
         assert_eq!(env["response_type"], "in_channel");
+        assert!(env.get("text").is_none());
+        assert_eq!(
+            env["attachments"][0]["fallback"],
+            "alice sent a secret message"
+        );
         assert_eq!(env["attachments"][0]["color"], "#6D5692");
         let blocks = env["attachments"][0]["blocks"].as_array().unwrap();
         assert_eq!(blocks[1]["type"], "actions");
@@ -362,12 +374,23 @@ mod tests {
     fn modal_sets_max_length_and_metadata() {
         let modal = build_create_secret_modal("https://hooks.slack.com/commands/1", "2027-01-06");
         assert_eq!(modal["callback_id"], MODAL_CALLBACK_ID);
-        assert_eq!(
-            modal["blocks"][0]["element"]["max_length"],
-            MAX_SECRET_CHARS
-        );
+        let max_len = modal["blocks"][0]["element"]["max_length"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(max_len, MAX_MODAL_INPUT_CHARS as u64);
+        assert!(max_len <= 3_000);
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
+    }
+
+    #[test]
+    fn error_ephemeral_avoids_duplicate_top_level_text() {
+        let err = build_error_ephemeral(":x: Failed", "Something went wrong.");
+        assert_eq!(err["response_type"], "ephemeral");
+        assert!(err.get("text").is_none());
+        let fallback = err["attachments"][0]["fallback"].as_str().unwrap();
+        assert!(fallback.contains(":x: Failed"));
+        assert!(fallback.contains("Something went wrong."));
     }
 }
