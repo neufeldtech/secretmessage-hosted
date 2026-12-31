@@ -5,11 +5,10 @@ use crate::preferences::{
 };
 pub use crate::preferences::{DELIVERY_SLACK, DELIVERY_WEB_NOTIFY, DELIVERY_WEB_SILENT};
 use crate::slack_models::{
-    ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D,
-    ACTION_EXPIRY_PRESET_4H, ACTION_EXPIRY_PRESET_7D, ACTION_HOME_PREF_DELIVERY,
-    ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET,
-    ACTION_OPEN_PREFERENCES, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID,
-    PREFERENCES_MODAL_CALLBACK_ID,
+    ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_SELECT,
+    ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE,
+    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES, ACTION_READ_SECRET,
+    ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -22,6 +21,7 @@ pub const DELIVERY_MODE_ACTION_ID: &str = "delivery_mode_input";
 pub const EXPIRY_DATETIME_BLOCK_ID: &str = "expiry_datetime_block";
 pub const EXPIRY_DATETIME_ACTION_ID: &str = "expiry_datetime_input";
 pub const EXPIRY_PRESETS_BLOCK_ID: &str = "expiry_presets_block";
+pub const PERSONAL_SETTINGS_BLOCK_ID: &str = "personal_settings_block";
 
 pub const PREF_INLINE_MODE_BLOCK_ID: &str = "pref_inline_mode_block";
 pub const PREF_INLINE_MODE_ACTION_ID: &str = "pref_inline_mode_input";
@@ -56,10 +56,16 @@ pub fn expiry_datetime_block_id(expiry_rev: u32) -> String {
     format!("{EXPIRY_DATETIME_BLOCK_ID}_{expiry_rev}")
 }
 
-/// Returns a revisioned `block_id` for the modal delivery selector so `views.update`
+/// Returns a revisioned `block_id` for the modal `delivery_mode` selector so `views.update`
 /// refreshes `initial_option` when preferences change.
 pub fn delivery_mode_block_id(delivery_rev: u32) -> String {
     format!("{DELIVERY_MODE_BLOCK_ID}_{delivery_rev}")
+}
+
+/// Returns a revisioned `block_id` for the modal `Quick expiry` selector so `views.update`
+/// refreshes `initial_option` when the user picks a preset or updates defaults.
+pub fn expiry_presets_block_id(expiry_rev: u32) -> String {
+    format!("{EXPIRY_PRESETS_BLOCK_ID}_{expiry_rev}")
 }
 
 fn select_option(label: &str, value: &str) -> Value {
@@ -126,29 +132,15 @@ fn delivery_mode_options() -> Vec<Value> {
     ]
 }
 
-fn preset_button(label: &str, action_id: &str, value: &str, is_active: bool) -> Value {
-    let mut btn = json!({
-        "type": "button",
-        "action_id": action_id,
-        "text": {
-            "type": "plain_text",
-            "text": label
-        },
-        "value": value
-    });
-    if is_active {
-        btn["style"] = Value::String("primary".to_string());
-    }
-    btn
-}
-
 /// Builds the Block Kit modal opened by `/secret` (pre-filling any trailing command text).
+#[allow(clippy::too_many_arguments)]
 pub fn build_create_secret_modal(
     response_url: &str,
     initial_expiry_unix: i64,
     initial_text: Option<&str>,
     active_preset: Option<&str>,
     default_delivery: &str,
+    prefs_summary: &str,
     expiry_rev: u32,
     delivery_rev: u32,
 ) -> Value {
@@ -171,6 +163,19 @@ pub fn build_create_secret_modal(
     });
     if let Some(text) = initial_text.filter(|s| !s.is_empty()) {
         secret_element["initial_value"] = Value::String(text.to_string());
+    }
+
+    let mut quick_expiry_select = json!({
+        "type": "static_select",
+        "action_id": ACTION_EXPIRY_PRESET_SELECT,
+        "placeholder": {
+            "type": "plain_text",
+            "text": "Set to..."
+        },
+        "options": expiry_preset_options()
+    });
+    if let Some(preset) = active_preset {
+        quick_expiry_select["initial_option"] = expiry_preset_option(preset);
     }
 
     json!({
@@ -209,7 +214,7 @@ pub fn build_create_secret_modal(
                 "optional": true,
                 "label": {
                     "type": "plain_text",
-                    "text": "Label (optional)"
+                    "text": "Label"
                 },
                 "hint": {
                     "type": "plain_text",
@@ -250,7 +255,7 @@ pub fn build_create_secret_modal(
                 },
                 "hint": {
                     "type": "plain_text",
-                    "text": "Uses your local timezone. Unopened secrets auto-delete after this time (max 30 days)."
+                    "text": "Auto-deletes if unopened (max 30 days)."
                 },
                 "element": {
                     "type": "datetimepicker",
@@ -259,29 +264,40 @@ pub fn build_create_secret_modal(
                 }
             },
             {
-                "type": "actions",
-                "block_id": EXPIRY_PRESETS_BLOCK_ID,
-                "elements": [
-                    preset_button("4h", ACTION_EXPIRY_PRESET_4H, "4h", active_preset == Some("4h")),
-                    preset_button("1d", ACTION_EXPIRY_PRESET_1D, "1d", active_preset == Some("1d")),
-                    preset_button("7d", ACTION_EXPIRY_PRESET_7D, "7d", active_preset == Some("7d")),
-                    {
-                        "type": "button",
-                        "action_id": ACTION_OPEN_PREFERENCES,
-                        "text": {
-                            "type": "plain_text",
-                            "text": "⚙️ Defaults",
-                            "emoji": true
-                        },
-                        "value": "prefs"
-                    }
-                ]
+                "type": "section",
+                "block_id": expiry_presets_block_id(expiry_rev),
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Quick expiry*"
+                },
+                "accessory": quick_expiry_select
+            },
+            {
+                "type": "divider"
+            },
+            {
+                "type": "section",
+                "block_id": PERSONAL_SETTINGS_BLOCK_ID,
+                "text": {
+                    "type": "mrkdwn",
+                    "text": format!("*Personal settings*\n{prefs_summary}")
+                },
+                "accessory": {
+                    "type": "button",
+                    "action_id": ACTION_OPEN_PREFERENCES,
+                    "text": {
+                        "type": "plain_text",
+                        "text": "⚙️ Settings",
+                        "emoji": true
+                    },
+                    "value": "prefs"
+                }
             }
         ]
     })
 }
 
-/// Builds the stacked preferences modal pushed via `views.push` from the `⚙️ Defaults` button.
+/// Builds the stacked preferences modal pushed via `views.push` from the `⚙️ Settings` button.
 pub fn build_preferences_modal(prefs: &UserPreferences, meta: &PreferencesModalMetadata) -> Value {
     let private_metadata = serde_json::to_string(meta).unwrap_or_default();
 
@@ -290,7 +306,7 @@ pub fn build_preferences_modal(prefs: &UserPreferences, meta: &PreferencesModalM
         "callback_id": PREFERENCES_MODAL_CALLBACK_ID,
         "title": {
             "type": "plain_text",
-            "text": "Secret Message Defaults"
+            "text": "Personal Settings"
         },
         "submit": {
             "type": "plain_text",
@@ -491,7 +507,7 @@ pub fn build_app_home_view(
         "elements": [
             {
                 "type": "mrkdwn",
-                "text": format!("Secret Message v{version} · You can also click *⚙️ Defaults* inside the `{escaped_cmd}` modal.")
+                "text": format!("Secret Message v{version} · You can also click *⚙️ Settings* inside the `{escaped_cmd}` modal.")
             }
         ]
     }));
@@ -984,6 +1000,7 @@ mod tests {
             Some("prefilled"),
             Some("7d"),
             DELIVERY_SLACK,
+            "7d · Slack · Open modal",
             0,
             0,
         );
@@ -995,6 +1012,12 @@ mod tests {
         assert!(max_len <= 3_000);
         assert_eq!(modal["blocks"][0]["element"]["initial_value"], "prefilled");
         assert_eq!(modal["blocks"][1]["block_id"], SECRET_LABEL_BLOCK_ID);
+        assert_eq!(modal["blocks"][1]["optional"], true);
+        assert_eq!(modal["blocks"][1]["label"]["text"], "Label");
+        assert!(!modal["blocks"][1]["label"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("(optional)"));
         assert_eq!(modal["blocks"][2]["block_id"], "delivery_mode_block_0");
         assert_eq!(modal["blocks"][2]["element"]["type"], "static_select");
         assert_eq!(
@@ -1009,13 +1032,43 @@ mod tests {
         );
         let label = modal["blocks"][3]["label"]["text"].as_str().unwrap();
         assert!(!label.contains("UTC"));
-        assert_eq!(modal["blocks"][4]["block_id"], EXPIRY_PRESETS_BLOCK_ID);
-        let presets = modal["blocks"][4]["elements"].as_array().unwrap();
-        assert_eq!(presets.len(), 4);
-        assert!(presets[0].get("style").is_none());
-        assert!(presets[1].get("style").is_none());
-        assert_eq!(presets[2]["style"], "primary");
-        assert_eq!(presets[3]["action_id"], ACTION_OPEN_PREFERENCES);
+        assert_eq!(
+            modal["blocks"][3]["hint"]["text"],
+            "Auto-deletes if unopened (max 30 days)."
+        );
+        assert_eq!(modal["blocks"][4]["type"], "section");
+        assert_eq!(modal["blocks"][4]["block_id"], "expiry_presets_block_0");
+        assert_eq!(modal["blocks"][4]["accessory"]["type"], "static_select");
+        assert_eq!(
+            modal["blocks"][4]["accessory"]["action_id"],
+            ACTION_EXPIRY_PRESET_SELECT
+        );
+        assert_eq!(
+            modal["blocks"][4]["accessory"]["initial_option"]["value"],
+            "7d"
+        );
+        assert_eq!(
+            modal["blocks"][4]["accessory"]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(modal["blocks"][5]["type"], "divider");
+        assert_eq!(modal["blocks"][6]["type"], "section");
+        assert_eq!(modal["blocks"][6]["block_id"], PERSONAL_SETTINGS_BLOCK_ID);
+        assert!(modal["blocks"][6]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("7d · Slack · Open modal"));
+        assert_eq!(
+            modal["blocks"][6]["accessory"]["action_id"],
+            ACTION_OPEN_PREFERENCES
+        );
+        assert_eq!(
+            modal["blocks"][6]["accessory"]["text"]["text"],
+            "⚙️ Settings"
+        );
         let meta: ModalMetadata =
             serde_json::from_str(modal["private_metadata"].as_str().unwrap()).unwrap();
         assert_eq!(meta.response_url, "https://hooks.slack.com/commands/1");
@@ -1028,6 +1081,7 @@ mod tests {
             None,
             Some("4h"),
             DELIVERY_WEB_NOTIFY,
+            "4h · Web link (DM) · Instant send",
             2,
             3,
         );
@@ -1040,8 +1094,11 @@ mod tests {
             DELIVERY_WEB_NOTIFY
         );
         assert_eq!(updated["blocks"][3]["block_id"], "expiry_datetime_block_2");
-        assert_eq!(updated["blocks"][4]["elements"][0]["style"], "primary");
-        assert!(updated["blocks"][4]["elements"][2].get("style").is_none());
+        assert_eq!(updated["blocks"][4]["block_id"], "expiry_presets_block_2");
+        assert_eq!(
+            updated["blocks"][4]["accessory"]["initial_option"]["value"],
+            "4h"
+        );
     }
 
     #[test]

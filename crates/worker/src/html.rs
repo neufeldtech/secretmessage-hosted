@@ -77,7 +77,7 @@ pub fn render_home_page(
         <h1>Secret Message {badge}</h1>
       </div>
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
-      <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Defaults</strong> or the App Home tab).</p>
+      <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Settings</strong> or the App Home tab).</p>
       <p><a class="btn" href="/setup">Open Setup Guide</a> &nbsp; <a href="/health">Health JSON</a></p>
       <p class="muted" style="font-size:0.85rem;">Origin: <code>{esc_base}</code></p>
     </div>

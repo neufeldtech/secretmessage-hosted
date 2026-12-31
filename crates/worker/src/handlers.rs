@@ -26,18 +26,18 @@ use secretmessage_core::{
     build_delete_original, build_error_ephemeral, build_modal_validation_errors,
     build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
     build_secret_envelope, build_web_link_ephemeral, build_web_opened_notification, decrypt_v1,
-    default_expiry, encode_secret_id, encrypt_v1, extract_bearer_token,
+    default_expiry, encode_secret_id, encrypt_v1, expiry_preset_secs, extract_bearer_token,
     extract_interaction_payload, hash_api_token, hash_secret_id, is_valid_id_hash,
-    is_valid_secret_id, modal_expiry_after, parse_slack_event, parse_slash_command,
-    validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    is_valid_secret_id, modal_expiry_after, normalize_expiry_preset, parse_slack_event,
+    parse_slash_command, validate_create_secret_request, validate_expiry_timestamp, validate_label,
     validate_response_url, verify_slack_signature, CreateSecretRequest, DeliveryTarget,
     InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope,
     UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
-    ACTION_EXPIRY_PRESET_7D, ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY,
-    ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES,
-    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS,
-    MODAL_CALLBACK_ID, NONCE_LEN, PREFERENCES_MODAL_CALLBACK_ID, PRESET_1D_SECS, PRESET_4H_SECS,
-    PRESET_7D_SECS, SECRET_ID_RANDOM_LEN,
+    ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
+    ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_WEB_SECRET,
+    ACTION_OPEN_PREFERENCES, ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MAX_MODAL_INPUT_CHARS,
+    MAX_SECRET_CHARS, MODAL_CALLBACK_ID, NONCE_LEN, PREFERENCES_MODAL_CALLBACK_ID,
+    SECRET_ID_RANDOM_LEN,
 };
 use serde_json::{json, Value};
 use worker::{Context, D1Database, Env, Method, Request, Response, Result};
@@ -567,8 +567,9 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         &cmd.response_url,
         initial_expiry,
         prefill,
-        prefs.active_quick_preset(),
+        Some(prefs.normalized_expiry_preset()),
         &prefs.default_delivery,
+        &prefs.short_summary(),
         0,
         0,
     );
@@ -686,8 +687,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     &meta.parent_response_url,
                     next_expiry,
                     None,
-                    prefs.active_quick_preset(),
+                    Some(prefs.normalized_expiry_preset()),
                     &prefs.default_delivery,
+                    &prefs.short_summary(),
                     next_expiry_rev,
                     next_delivery_rev,
                 );
@@ -1042,12 +1044,16 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 return Response::empty();
             }
 
-            if let Some((duration_secs, preset_label)) = match action.action_id.as_str() {
-                ACTION_EXPIRY_PRESET_4H => Some((PRESET_4H_SECS, "4h")),
-                ACTION_EXPIRY_PRESET_1D => Some((PRESET_1D_SECS, "1d")),
-                ACTION_EXPIRY_PRESET_7D => Some((PRESET_7D_SECS, "7d")),
+            let selected_preset = match action.action_id.as_str() {
+                ACTION_EXPIRY_PRESET_SELECT => action
+                    .selected_option
+                    .map(|o| normalize_expiry_preset(&o.value)),
+                ACTION_EXPIRY_PRESET_4H => Some("4h"),
+                ACTION_EXPIRY_PRESET_1D => Some("1d"),
+                ACTION_EXPIRY_PRESET_7D => Some("7d"),
                 _ => None,
-            } {
+            };
+            if let Some(preset_label) = selected_preset {
                 let Some(view) = view else {
                     return Response::empty();
                 };
@@ -1062,17 +1068,32 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     return Response::empty();
                 }
 
+                let prefs = match env.d1("DB") {
+                    Ok(db) => match get_user_preferences(&db, &user.id).await {
+                        Ok(p) => p,
+                        Err(err) => {
+                            log_warn(
+                                "preset_load_prefs_failed",
+                                json!({ "error": err.to_string() }),
+                            );
+                            UserPreferences::default()
+                        }
+                    },
+                    Err(_) => UserPreferences::default(),
+                };
                 let selected_delivery = view
                     .find_selected_option_by_prefix(DELIVERY_MODE_BLOCK_ID, DELIVERY_MODE_ACTION_ID)
                     .unwrap_or_else(|| DELIVERY_SLACK.to_string());
                 let next_rev = meta.expiry_rev.wrapping_add(1);
-                let next_expiry = modal_expiry_after(now_unix_secs(), duration_secs);
+                let next_expiry =
+                    modal_expiry_after(now_unix_secs(), expiry_preset_secs(preset_label));
                 let updated_view = build_create_secret_modal(
                     &meta.response_url,
                     next_expiry,
                     None,
                     Some(preset_label),
                     &selected_delivery,
+                    &prefs.short_summary(),
                     next_rev,
                     meta.delivery_rev,
                 );

@@ -78,13 +78,23 @@ impl UserPreferences {
         modal_expiry_after(now_unix_secs, self.default_expiry_secs())
     }
 
-    pub fn active_quick_preset(&self) -> Option<&'static str> {
-        match normalize_expiry_preset(&self.default_expiry_preset) {
-            EXPIRY_PRESET_4H => Some(EXPIRY_PRESET_4H),
-            EXPIRY_PRESET_1D => Some(EXPIRY_PRESET_1D),
-            EXPIRY_PRESET_7D => Some(EXPIRY_PRESET_7D),
-            _ => None,
-        }
+    pub fn normalized_expiry_preset(&self) -> &'static str {
+        normalize_expiry_preset(&self.default_expiry_preset)
+    }
+
+    pub fn short_summary(&self) -> String {
+        let expiry = self.normalized_expiry_preset();
+        let delivery = match normalize_delivery(&self.default_delivery) {
+            DELIVERY_WEB_NOTIFY => "Web link (DM)",
+            DELIVERY_WEB_SILENT => "Web link",
+            _ => "Slack",
+        };
+        let inline_mode = if self.always_open_modal {
+            "Open modal"
+        } else {
+            "Instant send"
+        };
+        format!("{expiry} · {delivery} · {inline_mode}")
     }
 }
 
@@ -99,7 +109,8 @@ mod tests {
         assert!(prefs.always_open_modal);
         assert_eq!(prefs.default_expiry_preset, EXPIRY_PRESET_7D);
         assert_eq!(prefs.default_delivery, DELIVERY_SLACK);
-        assert_eq!(prefs.active_quick_preset(), Some(EXPIRY_PRESET_7D));
+        assert_eq!(prefs.normalized_expiry_preset(), EXPIRY_PRESET_7D);
+        assert_eq!(prefs.short_summary(), "7d · Slack · Open modal");
         assert_eq!(prefs.default_expiry_secs(), PRESET_7D_SECS);
     }
 
@@ -128,20 +139,28 @@ mod tests {
     }
 
     #[test]
-    fn active_quick_preset_only_highlights_4h_1d_7d() {
-        for (preset, expected) in [
-            ("4h", Some("4h")),
-            ("1d", Some("1d")),
-            ("7d", Some("7d")),
-            ("14d", None),
-            ("30d", None),
-        ] {
-            let prefs = UserPreferences {
-                default_expiry_preset: preset.to_string(),
-                ..Default::default()
-            };
-            assert_eq!(prefs.active_quick_preset(), expected);
-        }
+    fn formats_short_summary_for_all_modes() {
+        let dm = UserPreferences {
+            always_open_modal: false,
+            default_expiry_preset: "1d".to_string(),
+            default_delivery: DELIVERY_WEB_NOTIFY.to_string(),
+        };
+        assert_eq!(dm.short_summary(), "1d · Web link (DM) · Instant send");
+
+        let silent = UserPreferences {
+            always_open_modal: true,
+            default_expiry_preset: "invalid".to_string(),
+            default_delivery: DELIVERY_WEB_SILENT.to_string(),
+        };
+        assert_eq!(silent.normalized_expiry_preset(), EXPIRY_PRESET_7D);
+        assert_eq!(silent.short_summary(), "7d · Web link · Open modal");
+
+        let four_h = UserPreferences {
+            always_open_modal: true,
+            default_expiry_preset: "4h".to_string(),
+            default_delivery: DELIVERY_SLACK.to_string(),
+        };
+        assert_eq!(four_h.short_summary(), "4h · Slack · Open modal");
     }
 
     #[test]

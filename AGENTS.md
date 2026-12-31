@@ -18,7 +18,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
   - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it.
   - `POST /api/s/reveal` — Atomically burns and decrypts a web-link secret by `secret_id` (optionally triggers a Slack DM alert if enabled by the sender).
   - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`). Honors per-user `always_open_modal`, default expiry, and default delivery preferences.
-  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `⚙️ Defaults` stacked preferences modal and App Home actions).
+  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `Quick expiry` selector, `⚙️ Settings` stacked preferences modal, and App Home actions).
   - `POST /events` — Slack Events API endpoint (`url_verification` + `app_home_opened` publishing the per-user App Home tab with defaults and revocable active external links).
   - `POST /api/v1/secrets` — Bearer-authenticated REST endpoint to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`). Sender attribution always comes from the token's registered `name` in D1.
   - `DELETE /api/v1/secrets/:id_hash` — Bearer-authenticated endpoint to revoke an unopened secret owned by the calling API token.

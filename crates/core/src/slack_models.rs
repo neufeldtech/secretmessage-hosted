@@ -7,6 +7,7 @@ use url::Url;
 pub const ACTION_READ_SECRET: &str = "read_secret";
 pub const ACTION_DELETE_EPHEMERAL: &str = "delete_ephemeral";
 pub const ACTION_REVOKE_SECRET: &str = "revoke_secret";
+pub const ACTION_EXPIRY_PRESET_SELECT: &str = "expiry_preset_select";
 pub const ACTION_EXPIRY_PRESET_4H: &str = "expiry_preset_4h";
 pub const ACTION_EXPIRY_PRESET_1D: &str = "expiry_preset_1d";
 pub const ACTION_EXPIRY_PRESET_7D: &str = "expiry_preset_7d";
