@@ -13,12 +13,18 @@ pub const MAX_SECRET_CHARS: usize = 10_000;
 pub const MIN_PEPPER_LEN: usize = 16;
 
 const CIPHERTEXT_PREFIX_V1: &str = "v1:";
+const TOKEN_CIPHERTEXT_PREFIX_V1: &str = "t1:";
 const ID_HASH_DOMAIN: &[u8] = b"secretmessage:v1:id:";
 const API_TOKEN_HASH_DOMAIN: &[u8] = b"secretmessage:v1:api_token:";
 const ENC_HKDF_SALT: &[u8] = b"secretmessage:v1:enc";
+const TOKEN_ENC_HKDF_SALT: &[u8] = b"secretmessage:v1:token_enc";
 const PEPPER_INFO_PREFIX: &[u8] = b"pepper:";
+const TOKEN_ENC_INFO_PREFIX: &[u8] = b"purpose:";
 const KEY_LEN: usize = 32;
 const AUTH_TAG_LEN: usize = 16;
+
+pub const TOKEN_PURPOSE_SLACK_BOT: &str = "slack_bot_token";
+pub const TOKEN_PURPOSE_SLACK_CONFIG_REFRESH: &str = "slack_config_refresh_token";
 
 /// Errors returned by cryptographic operations.
 ///
@@ -31,6 +37,8 @@ pub enum CryptoError {
     PlaintextTooLong { max: usize },
     #[error("secret identifier cannot be empty")]
     EmptySecretId,
+    #[error("token purpose cannot be empty")]
+    EmptyPurpose,
     #[error("APP_ENCRYPTION_KEY must be at least {min} bytes")]
     WeakPepper { min: usize },
     #[error("unsupported or missing ciphertext version prefix")]
@@ -165,6 +173,88 @@ pub fn decrypt_v1(stored: &str, secret_id: &str, pepper: &str) -> Result<String,
             Payload {
                 msg: ct_bytes,
                 aad: aad.as_bytes(),
+            },
+        )
+        .map_err(|_| CryptoError::DecryptionFailed)?;
+
+    String::from_utf8(plaintext_bytes).map_err(|_| CryptoError::InvalidUtf8)
+}
+
+fn derive_token_key_v1(purpose: &str, pepper: &str) -> Result<[u8; KEY_LEN], CryptoError> {
+    if purpose.is_empty() {
+        return Err(CryptoError::EmptyPurpose);
+    }
+    validate_pepper(pepper)?;
+
+    let mut info = Vec::with_capacity(TOKEN_ENC_INFO_PREFIX.len() + purpose.len());
+    info.extend_from_slice(TOKEN_ENC_INFO_PREFIX);
+    info.extend_from_slice(purpose.as_bytes());
+
+    let hk = Hkdf::<Sha256>::new(Some(TOKEN_ENC_HKDF_SALT), pepper.as_bytes());
+    let mut okm = [0u8; KEY_LEN];
+    hk.expand(&info, &mut okm)
+        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+    Ok(okm)
+}
+
+/// Encrypts an operational token (e.g. OAuth bot token or config refresh token) for D1 storage
+/// using domain-separated AES-256-GCM bound to `purpose` as AAD (`t1:` prefix).
+pub fn encrypt_token_v1(
+    plaintext: &str,
+    purpose: &str,
+    pepper: &str,
+    nonce: [u8; NONCE_LEN],
+) -> Result<String, CryptoError> {
+    if plaintext.is_empty() {
+        return Err(CryptoError::EmptyPlaintext);
+    }
+    let key = derive_token_key_v1(purpose, pepper)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::EncryptionFailed)?;
+
+    let sealed = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: purpose.as_bytes(),
+            },
+        )
+        .map_err(|_| CryptoError::EncryptionFailed)?;
+
+    let mut combined = Vec::with_capacity(NONCE_LEN + sealed.len());
+    combined.extend_from_slice(&nonce);
+    combined.extend_from_slice(&sealed);
+
+    let mut out =
+        String::with_capacity(TOKEN_CIPHERTEXT_PREFIX_V1.len() + combined.len() * 4 / 3 + 4);
+    out.push_str(TOKEN_CIPHERTEXT_PREFIX_V1);
+    URL_SAFE_NO_PAD.encode_string(&combined, &mut out);
+    Ok(out)
+}
+
+/// Decrypts a `t1:` operational token ciphertext bound to `purpose`.
+pub fn decrypt_token_v1(stored: &str, purpose: &str, pepper: &str) -> Result<String, CryptoError> {
+    let encoded = stored
+        .strip_prefix(TOKEN_CIPHERTEXT_PREFIX_V1)
+        .ok_or(CryptoError::UnsupportedVersion)?;
+
+    let combined = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| CryptoError::MalformedCiphertext)?;
+    if combined.len() < NONCE_LEN + AUTH_TAG_LEN + 1 {
+        return Err(CryptoError::MalformedCiphertext);
+    }
+
+    let key = derive_token_key_v1(purpose, pepper)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::DecryptionFailed)?;
+    let (nonce_bytes, ct_bytes) = combined.split_at(NONCE_LEN);
+
+    let plaintext_bytes = cipher
+        .decrypt(
+            Nonce::from_slice(nonce_bytes),
+            Payload {
+                msg: ct_bytes,
+                aad: purpose.as_bytes(),
             },
         )
         .map_err(|_| CryptoError::DecryptionFailed)?;
@@ -320,6 +410,50 @@ mod tests {
         assert_eq!(
             decrypt_v1(&too_short, &id, TEST_PEPPER).unwrap_err(),
             CryptoError::MalformedCiphertext
+        );
+    }
+
+    #[test]
+    fn token_encryption_round_trip_and_domain_separation() {
+        let token = "xoxb-example-bot-token-value";
+        let ct =
+            encrypt_token_v1(token, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER, [9; NONCE_LEN]).unwrap();
+        assert!(ct.starts_with("t1:"));
+        assert!(!ct.contains(token));
+        assert_eq!(
+            decrypt_token_v1(&ct, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER).unwrap(),
+            token
+        );
+
+        assert_eq!(
+            decrypt_token_v1(&ct, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, TEST_PEPPER).unwrap_err(),
+            CryptoError::DecryptionFailed
+        );
+        assert_eq!(
+            decrypt_token_v1(&ct, TOKEN_PURPOSE_SLACK_BOT, OTHER_PEPPER).unwrap_err(),
+            CryptoError::DecryptionFailed
+        );
+        assert_eq!(
+            decrypt_v1(&ct, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER).unwrap_err(),
+            CryptoError::UnsupportedVersion
+        );
+
+        let mut raw = URL_SAFE_NO_PAD
+            .decode(ct.strip_prefix("t1:").unwrap())
+            .unwrap();
+        raw[0] ^= 0x01;
+        let bad_nonce = format!("t1:{}", URL_SAFE_NO_PAD.encode(&raw));
+        assert_eq!(
+            decrypt_token_v1(&bad_nonce, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER).unwrap_err(),
+            CryptoError::DecryptionFailed
+        );
+        raw[0] ^= 0x01;
+        let last = raw.len() - 1;
+        raw[last] ^= 0x01;
+        let bad_tag = format!("t1:{}", URL_SAFE_NO_PAD.encode(&raw));
+        assert_eq!(
+            decrypt_token_v1(&bad_tag, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER).unwrap_err(),
+            CryptoError::DecryptionFailed
         );
     }
 }

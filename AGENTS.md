@@ -5,14 +5,17 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), three tables (`secrets`, `api_tokens`, and `user_preferences` — `migrations/0001_init.sql`, `migrations/0002_api_tokens.sql`, `migrations/0003_web_links.sql`, `migrations/0004_user_preferences.sql`). Zero Slack tokens, workspace credentials, or raw API tokens are ever stored in D1 (only domain-separated SHA-256 hashes of API tokens).
-- **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). No OAuth v2 routes.
+- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0005_app_state.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`).
+- **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). Optional `/oauth/install` and `/oauth/callback` routes are strictly pinned to the single workspace and app ID.
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
 - **Endpoints:**
   - `GET /` — Minimal status page.
   - `GET /setup` — Read-only guided setup page with a live 1-click Slack App Manifest deep link derived from the request origin. Never accepts secrets over HTTP.
-  - `GET /health` — JSON health check (`{ status, version, d1, configured, missing_secrets }`).
+  - `GET /upgrade` — Mobile-first app upgrade status page showing granted vs. missing bot scopes, App Home / `/events` status, 1-tap Manifest YAML copy + Slack deep links, and (when authenticated via signed Slack link) optional 1-tap Manifest Sync and OAuth reinstall controls.
+  - `POST /upgrade/sync-manifest` — CSRF- and admin-session-protected endpoint rotating `SLACK_CONFIG_REFRESH_TOKEN` and calling `apps.manifest.update`.
+  - `GET /oauth/install` & `GET /oauth/callback` — Optional single-workspace OAuth v2 reinstall flow (admin-session + CSRF state + strict workspace/app ID pinning) saving the fresh `xoxb-` token encrypted in D1.
+  - `GET /health` — JSON health check (`{ status, version, d1, configured, missing_secrets, oauth_configured, manifest_sync_configured, upgrade_needed, missing_scopes, home_tab_enabled, events_verified, token_source }`).
   - `GET /logo.svg`, `GET /logo.png`, `GET /favicon.ico` — Embedded brand assets (rounded SVG logo and full-bleed 1024×1024 PNG for Slack App Icon upload).
   - `GET /s` — Bot-safe external one-time secret reveal page (nonce CSP, `no-store`, `noindex`; reads `#<secret_id>` fragment client-side only).
   - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it.
@@ -25,7 +28,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 
 ## Security Rules (Non-Negotiable)
 
-1. **Never** print, echo, commit, or write `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, or `APP_ENCRYPTION_KEY` to logs, source files, or shell history arguments. Always pass secrets to `wrangler secret put` via stdin.
+1. **Never** print, echo, commit, or write `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, `APP_ENCRYPTION_KEY`, `SLACK_CLIENT_SECRET`, or `SLACK_CONFIG_REFRESH_TOKEN` to logs, source files, or shell history arguments. Always pass secrets to `wrangler secret put` via stdin.
 2. **Never** log secret plaintext, `secret_id`, or raw Slack webhook payloads.
 3. **Never** commit `wrangler.local.jsonc`, `.dev.vars`, `slack/manifest.yaml`, or `build/`.
 4. Use the project-local Wrangler v4 binary (`./node_modules/.bin/wrangler` or `npx wrangler`), **never** a stale global `wrangler` v2/v3 install.

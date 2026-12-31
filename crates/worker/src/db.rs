@@ -60,6 +60,69 @@ pub struct NewSecretRow<'a> {
     pub notify_on_open: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AppState {
+    pub app_id: Option<String>,
+    pub team_id: Option<String>,
+    pub bot_token_enc: Option<String>,
+    pub config_refresh_token_enc: Option<String>,
+    pub granted_scopes: Option<String>,
+    pub home_tab_enabled: Option<bool>,
+    pub events_verified_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AppStateRow {
+    #[serde(default)]
+    app_id: Option<String>,
+    #[serde(default)]
+    team_id: Option<String>,
+    #[serde(default)]
+    bot_token_enc: Option<String>,
+    #[serde(default)]
+    config_refresh_token_enc: Option<String>,
+    #[serde(default)]
+    granted_scopes: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    home_tab_enabled: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    events_verified_at: Option<i64>,
+}
+
+fn deserialize_opt_unix_ts<'de, D>(deserializer: D) -> std::result::Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OptNum {
+        Int(i64),
+        Float(f64),
+    }
+
+    Ok(
+        Option::<OptNum>::deserialize(deserializer)?.map(|n| match n {
+            OptNum::Int(v) => v,
+            OptNum::Float(v) => v as i64,
+        }),
+    )
+}
+
+fn opt_bool(val: Option<bool>) -> JsValue {
+    match val {
+        Some(true) => JsValue::from_f64(1.0),
+        Some(false) => JsValue::from_f64(0.0),
+        None => JsValue::NULL,
+    }
+}
+
+fn opt_i64(val: Option<i64>) -> JsValue {
+    match val {
+        Some(v) => JsValue::from_f64(v as f64),
+        None => JsValue::NULL,
+    }
+}
+
 fn deserialize_unix_ts<'de, D>(deserializer: D) -> std::result::Result<i64, D::Error>
 where
     D: Deserializer<'de>,
@@ -275,4 +338,101 @@ pub async fn list_user_active_web_secrets(
             notify_on_open: r.notify_on_open != 0,
         })
         .collect())
+}
+
+pub async fn get_app_state(db: &D1Database) -> Result<AppState> {
+    let row = db
+        .prepare(
+            "SELECT app_id, team_id, bot_token_enc, config_refresh_token_enc, granted_scopes, home_tab_enabled, events_verified_at FROM app_state WHERE id = 1",
+        )
+        .first::<AppStateRow>(None)
+        .await?;
+
+    Ok(match row {
+        Some(r) => AppState {
+            app_id: r.app_id,
+            team_id: r.team_id,
+            bot_token_enc: r.bot_token_enc,
+            config_refresh_token_enc: r.config_refresh_token_enc,
+            granted_scopes: r.granted_scopes,
+            home_tab_enabled: r.home_tab_enabled.map(|v| v != 0),
+            events_verified_at: r.events_verified_at,
+        },
+        None => AppState::default(),
+    })
+}
+
+pub async fn update_app_telemetry(
+    db: &D1Database,
+    app_id: Option<&str>,
+    team_id: Option<&str>,
+    granted_scopes: Option<&str>,
+    home_tab_enabled: Option<bool>,
+    events_verified_at: Option<i64>,
+    now_unix: i64,
+) -> Result<()> {
+    db.prepare(
+        "INSERT INTO app_state (id, app_id, team_id, granted_scopes, home_tab_enabled, events_verified_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET app_id = COALESCE(excluded.app_id, app_state.app_id), team_id = COALESCE(excluded.team_id, app_state.team_id), granted_scopes = COALESCE(excluded.granted_scopes, app_state.granted_scopes), home_tab_enabled = COALESCE(excluded.home_tab_enabled, app_state.home_tab_enabled), events_verified_at = COALESCE(excluded.events_verified_at, app_state.events_verified_at), updated_at = excluded.updated_at",
+    )
+    .bind(&[
+        opt_str(app_id),
+        opt_str(team_id),
+        opt_str(granted_scopes),
+        opt_bool(home_tab_enabled),
+        opt_i64(events_verified_at),
+        JsValue::from_f64(now_unix as f64),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+pub async fn save_oauth_bot_token(
+    db: &D1Database,
+    app_id: Option<&str>,
+    team_id: &str,
+    bot_token_enc: &str,
+    granted_scopes: &str,
+    now_unix: i64,
+) -> Result<()> {
+    db.prepare(
+        "INSERT INTO app_state (id, app_id, team_id, bot_token_enc, granted_scopes, token_updated_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT(id) DO UPDATE SET app_id = COALESCE(excluded.app_id, app_state.app_id), team_id = excluded.team_id, bot_token_enc = excluded.bot_token_enc, granted_scopes = excluded.granted_scopes, token_updated_at = excluded.token_updated_at, updated_at = excluded.updated_at",
+    )
+    .bind(&[
+        opt_str(app_id),
+        JsValue::from_str(team_id),
+        JsValue::from_str(bot_token_enc),
+        JsValue::from_str(granted_scopes),
+        JsValue::from_f64(now_unix as f64),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+pub async fn save_config_refresh_token(
+    db: &D1Database,
+    refresh_token_enc: &str,
+    now_unix: i64,
+) -> Result<()> {
+    db.prepare(
+        "INSERT INTO app_state (id, config_refresh_token_enc, updated_at) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET config_refresh_token_enc = excluded.config_refresh_token_enc, updated_at = excluded.updated_at",
+    )
+    .bind(&[
+        JsValue::from_str(refresh_token_enc),
+        JsValue::from_f64(now_unix as f64),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+pub async fn record_manifest_synced(db: &D1Database, now_unix: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO app_state (id, manifest_synced_at, updated_at) VALUES (1, ?1, ?1) ON CONFLICT(id) DO UPDATE SET manifest_synced_at = excluded.manifest_synced_at, updated_at = excluded.updated_at",
+    )
+    .bind(&[JsValue::from_f64(now_unix as f64)])?
+    .run()
+    .await?;
+    Ok(())
 }

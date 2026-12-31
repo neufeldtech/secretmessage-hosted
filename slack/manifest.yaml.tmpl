@@ -17,6 +17,8 @@ features:
       usage_hint: "[optional secret text]"
       should_escape: false
 oauth_config:
+  redirect_urls:
+    - __APP_URL__/oauth/callback
   scopes:
     bot:
       - commands

@@ -12,6 +12,7 @@ pub const ACTION_EXPIRY_PRESET_4H: &str = "expiry_preset_4h";
 pub const ACTION_EXPIRY_PRESET_1D: &str = "expiry_preset_1d";
 pub const ACTION_EXPIRY_PRESET_7D: &str = "expiry_preset_7d";
 pub const ACTION_OPEN_PREFERENCES: &str = "open_preferences_modal";
+pub const ACTION_OPEN_UPGRADE_URL: &str = "open_upgrade_url";
 pub const ACTION_HOME_PREF_INLINE_MODE: &str = "home_pref_inline_mode";
 pub const ACTION_HOME_PREF_EXPIRY: &str = "home_pref_expiry";
 pub const ACTION_HOME_PREF_DELIVERY: &str = "home_pref_delivery";
@@ -40,6 +41,7 @@ pub struct SlashCommand {
     pub user_name: String,
     pub trigger_id: String,
     pub response_url: String,
+    pub api_app_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -208,6 +210,8 @@ pub enum InteractionPayload {
         team: SlackTeam,
         user: SlackUser,
         #[serde(default)]
+        api_app_id: Option<String>,
+        #[serde(default)]
         trigger_id: Option<String>,
         #[serde(default)]
         response_url: Option<String>,
@@ -220,6 +224,8 @@ pub enum InteractionPayload {
     ViewSubmission {
         team: SlackTeam,
         user: SlackUser,
+        #[serde(default)]
+        api_app_id: Option<String>,
         view: ViewPayload,
     },
 }
@@ -236,8 +242,14 @@ pub struct SlackEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlackEventEnvelope {
-    UrlVerification { challenge: String },
-    EventCallback { team_id: String, event: SlackEvent },
+    UrlVerification {
+        challenge: String,
+    },
+    EventCallback {
+        team_id: String,
+        api_app_id: Option<String>,
+        event: SlackEvent,
+    },
     Ignored,
 }
 
@@ -260,13 +272,22 @@ pub fn parse_slack_event(raw_json: &str) -> Result<SlackEventEnvelope, SlackErro
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            let api_app_id = raw
+                .get("api_app_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
             let event_val = raw
                 .get("event")
                 .cloned()
                 .ok_or(SlackError::MissingField("event"))?;
             let event: SlackEvent =
                 serde_json::from_value(event_val).map_err(|_| SlackError::InvalidPayloadJson)?;
-            Ok(SlackEventEnvelope::EventCallback { team_id, event })
+            Ok(SlackEventEnvelope::EventCallback {
+                team_id,
+                api_app_id,
+                event,
+            })
         }
         Some(_) => Ok(SlackEventEnvelope::Ignored),
         None => Err(SlackError::InvalidPayloadJson),
@@ -301,6 +322,7 @@ pub fn parse_slash_command(form_body: &str) -> Result<SlashCommand, SlackError> 
         user_name: map.remove("user_name").unwrap_or_default(),
         trigger_id: map.remove("trigger_id").unwrap_or_default(),
         response_url,
+        api_app_id: map.remove("api_app_id").filter(|s| !s.is_empty()),
     })
 }
 
@@ -344,7 +366,7 @@ mod tests {
 
     #[test]
     fn parses_slash_command_form_body() {
-        let body = "command=%2Fsecret&text=hello+world+%F0%9F%94%90&team_id=T123&user_id=U456&user_name=alice&trigger_id=trig1&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT123%2F1%2Fabc";
+        let body = "command=%2Fsecret&text=hello+world+%F0%9F%94%90&team_id=T123&user_id=U456&user_name=alice&trigger_id=trig1&api_app_id=A0123ABCD&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT123%2F1%2Fabc";
         let cmd = parse_slash_command(body).unwrap();
         assert_eq!(cmd.command, "/secret");
         assert_eq!(cmd.text, "hello world 🔐");
@@ -352,6 +374,7 @@ mod tests {
         assert_eq!(cmd.user_id, "U456");
         assert_eq!(cmd.user_name, "alice");
         assert_eq!(cmd.trigger_id, "trig1");
+        assert_eq!(cmd.api_app_id.as_deref(), Some("A0123ABCD"));
         assert!(validate_response_url(&cmd.response_url).is_ok());
     }
 
@@ -421,7 +444,9 @@ mod tests {
             .append_pair("payload", &payload.to_string())
             .finish();
         match extract_interaction_payload(&form).unwrap() {
-            InteractionPayload::ViewSubmission { team, user, view } => {
+            InteractionPayload::ViewSubmission {
+                team, user, view, ..
+            } => {
                 assert_eq!(team.id, "T123");
                 assert_eq!(user.display_name(), "Alice");
                 assert_eq!(
@@ -601,13 +626,14 @@ mod tests {
         );
 
         let opened = parse_slack_event(
-            r#"{"type":"event_callback","team_id":"T999","event":{"type":"app_home_opened","user":"U111","tab":"home"}}"#,
+            r#"{"type":"event_callback","team_id":"T999","api_app_id":"A0123ABCD","event":{"type":"app_home_opened","user":"U111","tab":"home"}}"#,
         )
         .unwrap();
         assert_eq!(
             opened,
             SlackEventEnvelope::EventCallback {
                 team_id: "T999".to_string(),
+                api_app_id: Some("A0123ABCD".to_string()),
                 event: SlackEvent {
                     event_type: "app_home_opened".to_string(),
                     user: Some("U111".to_string()),

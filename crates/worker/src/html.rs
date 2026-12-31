@@ -1,5 +1,26 @@
 use crate::config::ConfigStatus;
-use secretmessage_core::{build_manifest_deep_link, render_slack_manifest_yaml};
+use secretmessage_core::{
+    build_manifest_deep_link, render_slack_manifest_yaml, slack_app_manifest_url,
+    slack_app_oauth_url, slack_app_redirect_url, UpgradeEvaluation, REQUIRED_BOT_SCOPES,
+};
+
+pub struct UpgradePageModel<'a> {
+    pub origin: &'a str,
+    pub command: &'a str,
+    pub version: &'a str,
+    pub app_id: Option<&'a str>,
+    pub granted_scopes: &'a [String],
+    pub evaluation: &'a UpgradeEvaluation,
+    pub home_tab_enabled: Option<bool>,
+    pub events_verified: bool,
+    pub token_source: Option<&'a str>,
+    pub token_disconnected: bool,
+    pub oauth_configured: bool,
+    pub manifest_sync_configured: bool,
+    pub admin_session: bool,
+    pub synced_ok: bool,
+    pub err_code: Option<&'a str>,
+}
 
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -78,7 +99,7 @@ pub fn render_home_page(
       </div>
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
       <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Settings</strong> or the App Home tab).</p>
-      <p><a class="btn" href="/setup">Open Setup Guide</a> &nbsp; <a href="/health">Health JSON</a></p>
+      <p><a class="btn" href="/setup">Open Setup Guide</a> &nbsp; <a class="btn-secondary" href="/upgrade">App Upgrade Status</a> &nbsp; <a href="/health">Health JSON</a></p>
       <p class="muted" style="font-size:0.85rem;">Origin: <code>{esc_base}</code></p>
     </div>
   </main>
@@ -199,7 +220,21 @@ curl -X POST {esc_origin}/api/v1/secrets \
   -H "Content-Type: application/json" \
   -d '{{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD"}}'</code></pre>
       <p class="muted">Send to a Slack channel (<code>channel</code>), user DM (<code>user</code>), email (<code>email</code>), or return a bot-safe external one-time URL (<code>"link": true</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
-      <p><a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
+      <p><a href="/upgrade">App Upgrade Status</a> · <a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
+    </div>
+
+    <div class="card">
+      <h2>5. Optional: Phone-Only Upgrades &amp; Reinstalls</h2>
+      <p class="muted">Enable 1-tap Slack permission updates and reinstalls from your phone without CLI access by adding optional bindings:</p>
+      <pre><code># Under vars (non-secret):
+#   SLACK_CLIENT_ID        (Basic Information &gt; App Credentials)
+#   ADMIN_USER_IDS         (optional comma-separated Slack user IDs)
+#
+# As Worker secrets:
+npx wrangler secret put SLACK_CLIENT_SECRET
+# Optional for 1-tap Manifest API auto-sync (xoxe-1-... refresh token):
+npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
+      <p class="muted">OAuth bot tokens and rotated config refresh tokens are stored in D1 encrypted with domain-separated AES-256-GCM (<code>t1:...</code>) using <code>APP_ENCRYPTION_KEY</code>.</p>
     </div>
   </main>
 </body>
@@ -361,6 +396,359 @@ pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
     }});
   }})();
   </script>
+</body>
+</html>"#
+    )
+}
+
+fn map_upgrade_error(code: &str) -> &'static str {
+    match code {
+        "invalid_link" => "That upgrade link is invalid or expired. Open /secret in Slack and tap Update App for a fresh link.",
+        "missing_app_id" => "App ID has not been detected yet. Run /secret once in Slack, then refresh this page.",
+        "sync_not_configured" => "Manifest Auto-Sync is not configured (SLACK_CONFIG_REFRESH_TOKEN missing). Use copy-paste below.",
+        "rotate_failed" => "Could not rotate the Slack App Configuration token. Check SLACK_CONFIG_REFRESH_TOKEN or use copy-paste below.",
+        "invalid_manifest" => "Slack rejected the manifest payload. Please copy and paste the YAML below to see Slack's validation message.",
+        "manifest_update_failed" => "Slack returned an error updating the app manifest. Use copy-paste below or retry.",
+        "db_error" => "Could not access D1 storage. Please retry in a moment.",
+        "access_denied" => "Slack authorization was cancelled or denied.",
+        _ => "Something went wrong while updating the Slack app. Please retry or use copy-paste below.",
+    }
+}
+
+pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> String {
+    let origin = model.origin.trim_end_matches('/');
+    let manifest_yaml = render_slack_manifest_yaml(origin, model.command);
+    let esc_yaml = escape_html(&manifest_yaml);
+    let esc_nonce = escape_html(script_nonce);
+    let esc_ver = escape_html(model.version);
+    let esc_manifest_url = escape_html(&slack_app_manifest_url(model.app_id));
+    let esc_oauth_url = escape_html(&slack_app_oauth_url(model.app_id));
+    let esc_origin = escape_html(origin);
+
+    let overall_badge = if model.token_disconnected {
+        r#"<span class="badge warn">Token disconnected</span>"#
+    } else if model.evaluation.needs_upgrade() {
+        r#"<span class="badge warn">Update needed</span>"#
+    } else if model.evaluation.scopes_known {
+        r#"<span class="badge ok">Up to date</span>"#
+    } else {
+        r#"<span class="badge warn">Checking scopes</span>"#
+    };
+
+    let mut banner_html = String::new();
+    if model.synced_ok {
+        banner_html.push_str(
+            r#"<div class="card" style="border-color:var(--ok);"><p class="ok" style="margin:0;"><strong>Manifest synced to Slack!</strong> If new scopes were added, reinstall below so Slack issues a token with the updated permissions.</p></div>"#,
+        );
+    }
+    if let Some(code) = model.err_code {
+        let msg = escape_html(map_upgrade_error(code));
+        banner_html.push_str(&format!(
+            r#"<div class="card" style="border-color:#E01E5A;"><p class="warn" style="margin:0;"><strong>Update notice:</strong> {msg}</p></div>"#
+        ));
+    }
+
+    let mut scope_items = String::new();
+    for scope in REQUIRED_BOT_SCOPES {
+        let granted = model.granted_scopes.iter().any(|s| s == scope);
+        if model.token_disconnected {
+            scope_items.push_str(&format!(
+                r#"<li class="warn"><code>{scope}</code> — unknown (token disconnected)</li>"#
+            ));
+        } else if !model.evaluation.scopes_known {
+            scope_items.push_str(&format!(
+                r#"<li class="muted"><code>{scope}</code> — not checked yet</li>"#
+            ));
+        } else if granted {
+            scope_items.push_str(&format!(
+                r#"<li class="ok"><code>{scope}</code> — granted</li>"#
+            ));
+        } else {
+            scope_items.push_str(&format!(
+                r#"<li class="warn"><code>{scope}</code> — missing</li>"#
+            ));
+        }
+    }
+
+    let home_line = match model.home_tab_enabled {
+        Some(true) => r#"<li class="ok"><strong>App Home tab:</strong> Enabled</li>"#,
+        Some(false) => {
+            r#"<li class="warn"><strong>App Home tab:</strong> Disabled in Slack App settings</li>"#
+        }
+        None => r#"<li class="muted"><strong>App Home tab:</strong> Not checked yet</li>"#,
+    };
+    let events_line = if model.events_verified {
+        r#"<li class="ok"><strong>Event Subscriptions (<code>/events</code>):</strong> Verified</li>"#
+    } else {
+        r#"<li class="muted"><strong>Event Subscriptions (<code>/events</code>):</strong> Not yet verified</li>"#
+    };
+    let token_line = match (model.token_disconnected, model.token_source) {
+        (true, _) => {
+            r#"<li class="warn"><strong>Bot token:</strong> Revoked or invalid — reconnect required</li>"#
+        }
+        (false, Some("oauth_d1")) => {
+            r#"<li class="ok"><strong>Bot token:</strong> OAuth (encrypted in D1)</li>"#
+        }
+        (false, Some("worker_secret")) => {
+            r#"<li class="ok"><strong>Bot token:</strong> Static Worker secret</li>"#
+        }
+        _ => r#"<li class="warn"><strong>Bot token:</strong> Not configured</li>"#,
+    };
+
+    let affected = model.evaluation.affected_features();
+    let affected_html = if affected.is_empty() {
+        String::new()
+    } else {
+        let mut lis = String::new();
+        for item in affected {
+            lis.push_str(&format!("<li>{}</li>", escape_html(item)));
+        }
+        format!(
+            r#"<p class="warn" style="margin-top:0.75rem;margin-bottom:0.25rem;"><strong>Currently limited features:</strong></p><ul>{lis}</ul>"#
+        )
+    };
+
+    let step1_card = if model.admin_session
+        && model.manifest_sync_configured
+        && model.app_id.is_some()
+    {
+        let buttons = if model.oauth_configured {
+            r#"<button class="btn" type="submit" name="next" value="oauth">Sync Manifest &amp; Reinstall</button>
+               <button class="btn-secondary" type="submit" name="next" value="stay">Sync Manifest Only</button>"#
+        } else {
+            r#"<button class="btn" type="submit" name="next" value="stay">Sync Manifest to Slack</button>"#
+        };
+        format!(
+            r#"<div class="card">
+      <h2>1. Sync App Manifest</h2>
+      <p>Push the latest permissions, App Home settings, <code>/events</code>, and OAuth redirect URL straight to Slack from your phone.</p>
+      <form method="POST" action="/upgrade/sync-manifest" style="display:flex;flex-wrap:wrap;gap:0.6rem;margin:0.75rem 0;">
+        {buttons}
+      </form>
+      <details>
+        <summary>Manual copy-paste fallback</summary>
+        <div class="actions" style="margin:0.75rem 0;">
+          <button id="copy-manifest-btn" class="btn-secondary" type="button">Copy Latest Manifest YAML</button>
+          <a class="btn-secondary" href="{esc_manifest_url}" target="_blank" rel="noopener noreferrer">Open App Manifest in Slack</a>
+          <span id="copy-manifest-status" class="muted" style="font-size:0.85rem;"></span>
+        </div>
+        <pre><code id="manifest-yaml">{esc_yaml}</code></pre>
+      </details>
+    </div>"#
+        )
+    } else {
+        let sync_hint = if model.manifest_sync_configured && !model.admin_session {
+            r#"<p class="muted" style="font-size:0.88rem;">Tip: open this page via the <strong>Update App</strong> button inside Slack (<code>/secret</code>) to unlock 1-tap Manifest Auto-Sync.</p>"#
+        } else if !model.manifest_sync_configured {
+            r#"<p class="muted" style="font-size:0.88rem;">Manifest Auto-Sync is optional. Copy the YAML below and paste it once in Slack, then tap Save Changes.</p>"#
+        } else {
+            r#"<p class="muted" style="font-size:0.88rem;">Run <code>/secret</code> once in Slack so your App ID is detected for 1-tap syncing.</p>"#
+        };
+        format!(
+            r#"<div class="card">
+      <h2>1. Update App Manifest</h2>
+      {sync_hint}
+      <ol style="padding-left:1.25rem;margin:0.5rem 0 0.85rem;">
+        <li>Tap <strong>Copy Latest Manifest YAML</strong>.</li>
+        <li>Tap <strong>Open App Manifest in Slack</strong>, select all, paste, and tap <strong>Save Changes</strong>.</li>
+        <li>Come back here for Step 2 (reinstall).</li>
+      </ol>
+      <div class="actions">
+        <button id="copy-manifest-btn" class="btn" type="button">Copy Latest Manifest YAML</button>
+        <a class="btn-secondary" href="{esc_manifest_url}" target="_blank" rel="noopener noreferrer">Open App Manifest in Slack</a>
+        <span id="copy-manifest-status" class="muted" style="font-size:0.85rem;"></span>
+      </div>
+      <details style="margin-top:0.85rem;">
+        <summary>Show manifest YAML</summary>
+        <pre><code id="manifest-yaml">{esc_yaml}</code></pre>
+      </details>
+    </div>"#
+        )
+    };
+
+    let step2_card = if model.admin_session && model.oauth_configured {
+        r#"<div class="card">
+      <h2>2. Reinstall to Workspace</h2>
+      <p>Approve the updated permissions directly in Slack. Your refreshed bot token is automatically encrypted (AES-256-GCM) and saved in D1 — no CLI or laptop required.</p>
+      <p style="margin-top:0.85rem;"><a class="btn" href="/oauth/install">Reinstall to Slack</a></p>
+    </div>"#.to_string()
+    } else if model.oauth_configured {
+        r#"<div class="card">
+      <h2>2. Reinstall to Workspace</h2>
+      <p>1-tap phone reinstall is enabled. To protect your workspace, open this page from the <strong>Update App</strong> button inside Slack (<code>/secret</code>) to start the OAuth reinstall flow.</p>
+    </div>"#.to_string()
+    } else {
+        format!(
+            r#"<div class="card">
+      <h2>2. Reinstall to Workspace</h2>
+      <p>Tap below to open Slack's OAuth &amp; Permissions page and reinstall. Note: if Slack rotates your <code>xoxb-</code> bot token, update <code>SLACK_BOT_TOKEN</code> via Wrangler unless you enable phone-only OAuth below.</p>
+      <p style="margin-top:0.85rem;"><a class="btn-secondary" href="{esc_oauth_url}" target="_blank" rel="noopener noreferrer">Open OAuth &amp; Permissions</a></p>
+      <details style="margin-top:0.85rem;">
+        <summary>Enable 1-tap phone reinstalls (one-time setup)</summary>
+        <p class="muted" style="font-size:0.88rem;margin:0.5rem 0;">Add <code>{esc_origin}/oauth/callback</code> to Slack Redirect URLs (included in the manifest above), then configure:</p>
+        <pre><code># In wrangler.local.jsonc vars:
+"SLACK_CLIENT_ID": "&lt;from Basic Information &gt; App Credentials&gt;"
+# Optional allowlist:
+"ADMIN_USER_IDS": "U0123ABCD"
+
+# As Worker secrets:
+npx wrangler secret put SLACK_CLIENT_SECRET
+# Optional for 1-tap Manifest API auto-sync (xoxe-1-...):
+npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
+      </details>
+    </div>"#
+        )
+    };
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/png" href="/logo.png">
+  <title>Secret Message Upgrade</title>
+  <style>
+    {STYLES}
+    button.btn, button.btn-secondary {{ cursor: pointer; font: inherit; font-weight: 600; }}
+    button.btn {{ border: 0; }}
+    .actions {{ display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 0.5rem; }}
+    @media (max-width: 520px) {{
+      body {{ padding: 1rem 0.75rem; }}
+      .actions .btn, .actions .btn-secondary, form .btn, form .btn-secondary {{ width: 100%; text-align: center; box-sizing: border-box; }}
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <div class="brand">
+        <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
+        <h1>App Upgrade {overall_badge}</h1>
+      </div>
+      <p class="muted">Self-hosted Secret Message v{esc_ver} · Mobile permission &amp; reinstall helper</p>
+      <ul>
+        {token_line}
+        {home_line}
+        {events_line}
+      </ul>
+      <p style="margin:0.75rem 0 0.25rem;"><strong>Required Bot Scopes</strong></p>
+      <ul>{scope_items}</ul>
+      {affected_html}
+      <div class="actions" style="margin-top:0.85rem;">
+        <a class="btn-secondary" href="/upgrade?refresh=1">Re-check Status</a>
+        <a href="/setup">Setup Guide</a> · <a href="/">Status</a>
+      </div>
+    </div>
+
+    {banner_html}
+    {step1_card}
+    {step2_card}
+  </main>
+  <script nonce="{esc_nonce}">
+  (() => {{
+    const btn = document.getElementById("copy-manifest-btn");
+    const yamlEl = document.getElementById("manifest-yaml");
+    const statusEl = document.getElementById("copy-manifest-status");
+    if (!btn || !yamlEl) return;
+    btn.addEventListener("click", async () => {{
+      const text = yamlEl.textContent || "";
+      try {{
+        await navigator.clipboard.writeText(text);
+        if (statusEl) statusEl.textContent = "Copied!";
+      }} catch (_e) {{
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {{
+          document.execCommand("copy");
+          if (statusEl) statusEl.textContent = "Copied!";
+        }} catch (_err) {{
+          if (statusEl) statusEl.textContent = "Expand YAML and copy manually.";
+        }}
+        document.body.removeChild(ta);
+      }}
+    }});
+  }})();
+  </script>
+</body>
+</html>"#
+    )
+}
+
+pub fn render_oauth_result_page(
+    ok: bool,
+    title: &str,
+    message: &str,
+    granted_scopes: &[String],
+    app_id: Option<&str>,
+    version: &str,
+) -> String {
+    let esc_title = escape_html(title);
+    let esc_msg = escape_html(message);
+    let esc_ver = escape_html(version);
+    let badge = if ok {
+        r#"<span class="badge ok">Connected</span>"#
+    } else {
+        r#"<span class="badge warn">Failed</span>"#
+    };
+
+    let scopes_html = if granted_scopes.is_empty() {
+        String::new()
+    } else {
+        let mut lis = String::new();
+        for s in granted_scopes {
+            lis.push_str(&format!(
+                r#"<li class="ok"><code>{}</code></li>"#,
+                escape_html(s)
+            ));
+        }
+        format!(
+            r#"<p style="margin-top:0.85rem;"><strong>Granted scopes:</strong></p><ul>{lis}</ul>"#
+        )
+    };
+
+    let back_to_slack = match slack_app_redirect_url(app_id) {
+        Some(url) => format!(
+            r#"<a class="btn" href="{}">Back to Slack</a>"#,
+            escape_html(&url)
+        ),
+        None => String::new(),
+    };
+
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/png" href="/logo.png">
+  <title>{esc_title}</title>
+  <style>{STYLES}</style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <div class="brand">
+        <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
+        <h1>{esc_title} {badge}</h1>
+      </div>
+      <p>{esc_msg}</p>
+      {scopes_html}
+      <p style="margin-top:1.1rem;display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;">
+        {back_to_slack}
+        <a class="btn-secondary" href="/upgrade">Upgrade Status</a>
+      </p>
+      <p class="muted" style="font-size:0.8rem;margin-top:1.25rem;">Self-hosted Secret Message · v{esc_ver}</p>
+    </div>
+  </main>
 </body>
 </html>"#
     )

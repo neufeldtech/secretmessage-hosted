@@ -2,7 +2,7 @@
 
 Send one-time, self-destructing secret messages in Slack — rewritten in **Rust**, running natively on **Cloudflare Workers + D1**, and designed to run comfortably on the **Cloudflare Workers Free plan**.
 
-> **1 Worker → 1 Slack Workspace.** No OAuth flow, no Slack tokens stored in D1, minimal single-workspace scopes (`commands`, `chat:write`, `im:write`, `users:read.email`), and split-key AES-256-GCM encryption with atomic burn-on-read.
+> **1 Worker → 1 Slack Workspace.** Zero plaintext secrets or API tokens in D1, minimal single-workspace scopes (`commands`, `chat:write`, `im:write`, `users:read.email`), split-key AES-256-GCM encryption with atomic burn-on-read, and an optional phone-first OAuth reinstall & Manifest Auto-Sync flow (when enabled, refreshed bot/config tokens are stored in D1 encrypted with domain-separated AES-256-GCM `t1:...`).
 
 ---
 
@@ -78,7 +78,8 @@ Switching between prebuilt releases and custom source builds at any time keeps t
 - **Atomic burn-on-read:** Reading executes `DELETE FROM secrets WHERE id_hash = ?1 RETURNING ciphertext, expires_at`, preventing double-reads and shrinking D1 usage to 1 query per reveal.
 - **Zero-secret logging:** Plaintext, `secret_id`, signing secrets, bot tokens, peppers, and raw webhook payloads are never logged.
 - **SSRF & replay protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window. Outbound `response_url` posts strictly require `https://hooks.slack.com/`.
-- **Minimal single-workspace scopes:** `commands` for slash/modal flows plus `chat:write`, `im:write`, and `users:read.email` for REST API delivery. No OAuth routes, no `teams` table, no Slack workspace tokens in D1.
+- **Minimal single-workspace scopes:** `commands` for slash/modal flows plus `chat:write`, `im:write`, and `users:read.email` for REST API delivery and link-open DM alerts. No `teams` table and zero Slack tokens in D1 by default (optional single-workspace OAuth v2 & Manifest API auto-sync encrypt operational tokens with domain-separated AES-256-GCM `t1:...` in `app_state`).
+- **Mobile upgrade & reinstall helper (`/upgrade`):** Passively detects missing bot scopes (via Slack's `x-oauth-scopes` response header), revoked tokens, and disabled App Home tabs, surfacing a non-blocking **Update App** banner inside `/secret`, **Personal Settings**, and App Home (optionally restricted to `ADMIN_USER_IDS`). Works immediately with 1-tap **Copy Latest Manifest YAML** + direct links to Slack settings; optionally add `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and `SLACK_CONFIG_REFRESH_TOKEN` for 1-tap Manifest API auto-sync and phone-only single-workspace OAuth reinstalls (`/oauth/install` → `/oauth/callback`, strictly pinned to your workspace and app ID).
 - **Per-vendor REST API:** Manage independently revocable API tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`). Delivered Slack envelopes display the token's registered `name` (non-spoofable attribution), and `DELETE /api/v1/secrets/:id_hash` only allows the owning token to revoke an unopened secret.
   ```bash
   ./scripts/api-token.sh create --name "GitHub Actions"

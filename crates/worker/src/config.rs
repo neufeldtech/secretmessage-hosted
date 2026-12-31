@@ -1,4 +1,4 @@
-use secretmessage_core::{normalize_command, MIN_PEPPER_LEN};
+use secretmessage_core::{is_admin_user, normalize_command, MIN_PEPPER_LEN};
 use serde::Serialize;
 use worker::js_sys::{self, Function, Reflect, Uint8Array};
 use worker::wasm_bindgen::JsCast;
@@ -14,12 +14,6 @@ const SECRET_PEPPER: &str = "APP_ENCRYPTION_KEY";
 pub struct ConfigStatus {
     pub configured: bool,
     pub missing_secrets: Vec<&'static str>,
-}
-
-pub struct AppSecrets {
-    pub signing_secret: String,
-    pub bot_token: String,
-    pub encryption_key: String,
 }
 
 pub fn now_unix_secs() -> i64 {
@@ -38,18 +32,68 @@ pub fn allowed_team_id(env: &Env) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub fn slack_client_id(env: &Env) -> Option<String> {
+    env.var("SLACK_CLIENT_ID")
+        .ok()
+        .map(|v| v.to_string().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            env.secret("SLACK_CLIENT_ID")
+                .ok()
+                .map(|s| s.to_string().trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+pub fn slack_client_secret(env: &Env) -> Option<String> {
+    env.secret("SLACK_CLIENT_SECRET")
+        .ok()
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn oauth_configured(env: &Env) -> bool {
+    slack_client_id(env).is_some() && slack_client_secret(env).is_some()
+}
+
+pub fn slack_config_refresh_token_secret(env: &Env) -> Option<String> {
+    env.secret("SLACK_CONFIG_REFRESH_TOKEN")
+        .ok()
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn admin_user_ids_raw(env: &Env) -> Option<String> {
+    env.var("ADMIN_USER_IDS")
+        .ok()
+        .map(|v| v.to_string())
+        .filter(|s| !s.trim().is_empty())
+}
+
+pub fn is_upgrade_admin(env: &Env, user_id: &str) -> bool {
+    is_admin_user(admin_user_ids_raw(env).as_deref(), user_id)
+}
+
+pub fn static_bot_token(env: &Env) -> Option<String> {
+    env.secret(SECRET_BOT_TOKEN)
+        .ok()
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Checks which required secrets are configured without exposing secret values.
-pub fn config_status(env: &Env) -> ConfigStatus {
+pub fn config_status_with_d1_token(env: &Env, has_d1_bot_token: bool) -> ConfigStatus {
     let mut missing = Vec::new();
-    for name in [SECRET_SIGNING, SECRET_BOT_TOKEN] {
-        let present = env
-            .secret(name)
-            .ok()
-            .map(|s| !s.to_string().trim().is_empty())
-            .unwrap_or(false);
-        if !present {
-            missing.push(name);
-        }
+    let signing_ok = env
+        .secret(SECRET_SIGNING)
+        .ok()
+        .map(|s| !s.to_string().trim().is_empty())
+        .unwrap_or(false);
+    if !signing_ok {
+        missing.push(SECRET_SIGNING);
+    }
+    if !has_d1_bot_token && static_bot_token(env).is_none() {
+        missing.push(SECRET_BOT_TOKEN);
     }
     let pepper_ok = env
         .secret(SECRET_PEPPER)
@@ -65,7 +109,8 @@ pub fn config_status(env: &Env) -> ConfigStatus {
     }
 }
 
-pub fn load_secrets(env: &Env) -> std::result::Result<AppSecrets, Vec<&'static str>> {
+/// Loads `SLACK_SIGNING_SECRET` and `APP_ENCRYPTION_KEY`, independent of static `SLACK_BOT_TOKEN`.
+pub fn load_base_secrets(env: &Env) -> std::result::Result<(String, String), Vec<&'static str>> {
     let mut missing = Vec::new();
 
     let signing_secret = env
@@ -77,15 +122,6 @@ pub fn load_secrets(env: &Env) -> std::result::Result<AppSecrets, Vec<&'static s
         missing.push(SECRET_SIGNING);
     }
 
-    let bot_token = env
-        .secret(SECRET_BOT_TOKEN)
-        .ok()
-        .map(|s| s.to_string().trim().to_string())
-        .filter(|s| !s.is_empty());
-    if bot_token.is_none() {
-        missing.push(SECRET_BOT_TOKEN);
-    }
-
     let encryption_key = env
         .secret(SECRET_PEPPER)
         .ok()
@@ -95,12 +131,8 @@ pub fn load_secrets(env: &Env) -> std::result::Result<AppSecrets, Vec<&'static s
         missing.push(SECRET_PEPPER);
     }
 
-    match (signing_secret, bot_token, encryption_key) {
-        (Some(signing_secret), Some(bot_token), Some(encryption_key)) => Ok(AppSecrets {
-            signing_secret,
-            bot_token,
-            encryption_key,
-        }),
+    match (signing_secret, encryption_key) {
+        (Some(signing_secret), Some(encryption_key)) => Ok((signing_secret, encryption_key)),
         _ => Err(missing),
     }
 }

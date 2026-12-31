@@ -1,3 +1,6 @@
+use crate::upgrade::REQUIRED_BOT_SCOPES;
+use serde_json::{json, Value};
+
 /// Normalizes a slash command name to always begin with `/` (defaulting to `/secret`).
 pub fn normalize_command(raw: Option<&str>) -> String {
     let trimmed = raw.unwrap_or("").trim();
@@ -35,6 +38,8 @@ features:
       usage_hint: "[optional secret text]"
       should_escape: false
 oauth_config:
+  redirect_urls:
+    - {origin}/oauth/callback
   scopes:
     bot:
       - commands
@@ -54,6 +59,58 @@ settings:
   token_rotation_enabled: false
 "##
     )
+}
+
+/// Renders the single-workspace Slack App Manifest as JSON (for `apps.manifest.update`).
+pub fn render_slack_manifest_json(base_url: &str, command: &str) -> Value {
+    let origin = base_url.trim().trim_end_matches('/');
+    let cmd = normalize_command(Some(command));
+    json!({
+        "display_information": {
+            "name": "Secret Message",
+            "description": "Send one-time self-destructing secret messages in Slack",
+            "background_color": "#5E3EA8"
+        },
+        "features": {
+            "app_home": {
+                "home_tab_enabled": true,
+                "messages_tab_enabled": true,
+                "messages_tab_read_only_enabled": true
+            },
+            "bot_user": {
+                "display_name": "Secret Message",
+                "always_online": false
+            },
+            "slash_commands": [
+                {
+                    "command": cmd,
+                    "url": format!("{origin}/slash"),
+                    "description": "Send a one-time self-destructing secret message",
+                    "usage_hint": "[optional secret text]",
+                    "should_escape": false
+                }
+            ]
+        },
+        "oauth_config": {
+            "redirect_urls": [format!("{origin}/oauth/callback")],
+            "scopes": {
+                "bot": REQUIRED_BOT_SCOPES
+            }
+        },
+        "settings": {
+            "event_subscriptions": {
+                "request_url": format!("{origin}/events"),
+                "bot_events": ["app_home_opened"]
+            },
+            "interactivity": {
+                "is_enabled": true,
+                "request_url": format!("{origin}/interactive")
+            },
+            "org_deploy_enabled": false,
+            "socket_mode_enabled": false,
+            "token_rotation_enabled": false
+        }
+    })
 }
 
 /// Builds the Slack 1-click "Create App from Manifest" URL with percent-encoded YAML.
@@ -100,12 +157,42 @@ mod tests {
         assert!(yaml.contains("request_url: https://secret.example.workers.dev/events"));
         assert!(yaml.contains("- app_home_opened"));
         assert!(yaml.contains("request_url: https://secret.example.workers.dev/interactive"));
+        assert!(yaml.contains("redirect_urls:"));
+        assert!(yaml.contains("- https://secret.example.workers.dev/oauth/callback"));
         assert!(yaml.contains("- commands"));
         assert!(yaml.contains("- chat:write"));
         assert!(yaml.contains("- im:write"));
         assert!(yaml.contains("- users:read.email"));
-        assert!(!yaml.contains("redirect_urls"));
         assert!(!yaml.contains("workflow.steps:execute"));
+    }
+
+    #[test]
+    fn renders_manifest_json_matching_required_config() {
+        let manifest = render_slack_manifest_json("https://secret.example.workers.dev/", "/secret");
+        assert_eq!(
+            manifest["oauth_config"]["redirect_urls"][0],
+            "https://secret.example.workers.dev/oauth/callback"
+        );
+        let scopes: Vec<&str> = manifest["oauth_config"]["scopes"]["bot"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(scopes, REQUIRED_BOT_SCOPES);
+        assert_eq!(manifest["features"]["app_home"]["home_tab_enabled"], true);
+        assert_eq!(
+            manifest["settings"]["event_subscriptions"]["request_url"],
+            "https://secret.example.workers.dev/events"
+        );
+        assert_eq!(
+            manifest["settings"]["interactivity"]["request_url"],
+            "https://secret.example.workers.dev/interactive"
+        );
+        assert_eq!(
+            manifest["features"]["slash_commands"][0]["url"],
+            "https://secret.example.workers.dev/slash"
+        );
     }
 
     #[test]

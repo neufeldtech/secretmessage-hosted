@@ -30,11 +30,21 @@ else
   console.log(`D1=${d.d1 || "unknown"}`);
   console.log(`CONFIGURED=${d.configured === true ? "true" : "false"}`);
   console.log(`MISSING=${Array.isArray(d.missing_secrets) ? d.missing_secrets.join(",") : ""}`);
+  console.log(`UPGRADE_NEEDED=${d.upgrade_needed === true ? "true" : "false"}`);
+  console.log(`MISSING_SCOPES=${Array.isArray(d.missing_scopes) ? d.missing_scopes.join(",") : ""}`);
+  console.log(`OAUTH_CONFIGURED=${d.oauth_configured === true ? "true" : "false"}`);
+  console.log(`MANIFEST_SYNC=${d.manifest_sync_configured === true ? "true" : "false"}`);
+  console.log(`TOKEN_SOURCE=${d.token_source || "unknown"}`);
   ' 2>/dev/null || true)"
   VERSION="$(printf '%s\n' "${eval_out}" | sed -n 's/^VERSION=//p')"
   D1_STATUS="$(printf '%s\n' "${eval_out}" | sed -n 's/^D1=//p')"
   CONFIGURED="$(printf '%s\n' "${eval_out}" | sed -n 's/^CONFIGURED=//p')"
   MISSING="$(printf '%s\n' "${eval_out}" | sed -n 's/^MISSING=//p')"
+  UPGRADE_NEEDED="$(printf '%s\n' "${eval_out}" | sed -n 's/^UPGRADE_NEEDED=//p')"
+  MISSING_SCOPES="$(printf '%s\n' "${eval_out}" | sed -n 's/^MISSING_SCOPES=//p')"
+  OAUTH_CONFIGURED="$(printf '%s\n' "${eval_out}" | sed -n 's/^OAUTH_CONFIGURED=//p')"
+  MANIFEST_SYNC="$(printf '%s\n' "${eval_out}" | sed -n 's/^MANIFEST_SYNC=//p')"
+  TOKEN_SOURCE="$(printf '%s\n' "${eval_out}" | sed -n 's/^TOKEN_SOURCE=//p')"
 
   if [ "${D1_STATUS}" != "ok" ]; then
     echo "    FAIL: D1 status is '${D1_STATUS}'" >&2
@@ -45,7 +55,11 @@ else
     echo "          Visit ${WORKER_URL}/setup for guided Slack setup." >&2
     FAILURES=$((FAILURES + 1))
   else
-    echo "    OK: D1 healthy and all 3 required secrets are configured."
+    echo "    OK: D1 healthy and all 3 required secrets are configured (token_source=${TOKEN_SOURCE}, oauth=${OAUTH_CONFIGURED}, manifest_sync=${MANIFEST_SYNC})."
+  fi
+  if [ "${UPGRADE_NEEDED}" = "true" ]; then
+    echo "    WARN: Slack app upgrade needed (missing_scopes=${MISSING_SCOPES:-none})."
+    echo "          Visit ${WORKER_URL}/upgrade (or tap Update App inside /secret)."
   fi
 
   LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null | node -e '

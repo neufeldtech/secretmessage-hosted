@@ -1,4 +1,4 @@
-use secretmessage_core::{build_lookup_by_email_url, validate_response_url};
+use secretmessage_core::{build_lookup_by_email_url, encode_form_pairs, validate_response_url};
 use serde_json::{json, Value};
 use std::fmt;
 use worker::{Error, Fetch, Headers, Method, Request, RequestInit, Result};
@@ -9,6 +9,10 @@ const VIEWS_UPDATE_URL: &str = "https://slack.com/api/views.update";
 const VIEWS_PUBLISH_URL: &str = "https://slack.com/api/views.publish";
 const CONVERSATIONS_OPEN_URL: &str = "https://slack.com/api/conversations.open";
 const CHAT_POST_MESSAGE_URL: &str = "https://slack.com/api/chat.postMessage";
+const AUTH_TEST_URL: &str = "https://slack.com/api/auth.test";
+const OAUTH_V2_ACCESS_URL: &str = "https://slack.com/api/oauth.v2.access";
+const TOOLING_TOKENS_ROTATE_URL: &str = "https://slack.com/api/tooling.tokens.rotate";
+const APPS_MANIFEST_UPDATE_URL: &str = "https://slack.com/api/apps.manifest.update";
 
 #[derive(Debug, Clone)]
 pub struct SlackApiError {
@@ -16,6 +20,32 @@ pub struct SlackApiError {
     pub code: String,
     pub needed_scope: Option<String>,
     pub detail: Option<String>,
+    pub oauth_scopes: Option<String>,
+}
+
+struct SlackApiResponse {
+    body: Value,
+    oauth_scopes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthTestResult {
+    pub team_id: String,
+    pub oauth_scopes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthV2AccessResult {
+    pub access_token: String,
+    pub scope: String,
+    pub team_id: String,
+    pub app_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RotatedConfigToken {
+    pub access_token: String,
+    pub refresh_token: String,
 }
 
 impl fmt::Display for SlackApiError {
@@ -35,13 +65,15 @@ fn parse_slack_api_response(
     method_name: &str,
     status: u16,
     text: &str,
-) -> std::result::Result<Value, SlackApiError> {
+    oauth_scopes: Option<String>,
+) -> std::result::Result<SlackApiResponse, SlackApiError> {
     if !(200..300).contains(&status) {
         return Err(SlackApiError {
             status,
             code: format!("http_{status}"),
             needed_scope: None,
             detail: Some(format!("{method_name} returned non-2xx status")),
+            oauth_scopes,
         });
     }
 
@@ -50,6 +82,7 @@ fn parse_slack_api_response(
         code: "invalid_json".to_string(),
         needed_scope: None,
         detail: Some(format!("{method_name} returned invalid JSON")),
+        oauth_scopes: oauth_scopes.clone(),
     })?;
 
     if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -62,7 +95,7 @@ fn parse_slack_api_response(
             .get("needed")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let detail_str: String = parsed
+        let meta_detail: String = parsed
             .get("response_metadata")
             .and_then(|m| m.get("messages"))
             .and_then(Value::as_array)
@@ -72,10 +105,30 @@ fn parse_slack_api_response(
                     .collect::<Vec<_>>()
                     .join("; ")
             })
-            .unwrap_or_default()
-            .chars()
-            .take(300)
-            .collect();
+            .unwrap_or_default();
+        let detail_str: String = if !meta_detail.is_empty() {
+            meta_detail.chars().take(300).collect()
+        } else {
+            parsed
+                .get("errors")
+                .and_then(Value::as_array)
+                .map(|errs| {
+                    errs.iter()
+                        .filter_map(|e| {
+                            let msg = e.get("message").and_then(Value::as_str)?;
+                            match e.get("pointer").and_then(Value::as_str) {
+                                Some(ptr) if !ptr.is_empty() => Some(format!("{ptr}: {msg}")),
+                                _ => Some(msg.to_string()),
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect()
+        };
         let detail = if detail_str.is_empty() {
             None
         } else {
@@ -86,10 +139,14 @@ fn parse_slack_api_response(
             code,
             needed_scope,
             detail,
+            oauth_scopes,
         });
     }
 
-    Ok(parsed)
+    Ok(SlackApiResponse {
+        body: parsed,
+        oauth_scopes,
+    })
 }
 
 async fn slack_api_post(
@@ -97,7 +154,7 @@ async fn slack_api_post(
     url: &str,
     bot_token: &str,
     payload: &Value,
-) -> std::result::Result<Value, SlackApiError> {
+) -> std::result::Result<SlackApiResponse, SlackApiError> {
     let headers = Headers::new();
     let _ = headers.set("Content-Type", "application/json; charset=utf-8");
     let _ = headers.set("Authorization", &format!("Bearer {bot_token}"));
@@ -107,6 +164,7 @@ async fn slack_api_post(
         code: "serialize_failed".to_string(),
         needed_scope: None,
         detail: Some(format!("failed to serialize {method_name} payload")),
+        oauth_scopes: None,
     })?;
 
     let mut init = RequestInit::new();
@@ -119,6 +177,7 @@ async fn slack_api_post(
         code: "request_build_failed".to_string(),
         needed_scope: None,
         detail: Some(format!("failed to construct {method_name} request")),
+        oauth_scopes: None,
     })?;
     let mut resp = Fetch::Request(req)
         .send()
@@ -128,10 +187,60 @@ async fn slack_api_post(
             code: "network_error".to_string(),
             needed_scope: None,
             detail: Some(format!("failed to send {method_name} request")),
+            oauth_scopes: None,
         })?;
     let status = resp.status_code();
+    let oauth_scopes = resp
+        .headers()
+        .get("x-oauth-scopes")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
     let text = resp.text().await.unwrap_or_default();
-    parse_slack_api_response(method_name, status, &text)
+    parse_slack_api_response(method_name, status, &text, oauth_scopes)
+}
+
+async fn slack_api_form_post(
+    method_name: &str,
+    url: &str,
+    params: &[(&str, &str)],
+) -> std::result::Result<SlackApiResponse, SlackApiError> {
+    let headers = Headers::new();
+    let _ = headers.set("Content-Type", "application/x-www-form-urlencoded");
+
+    let body = encode_form_pairs(params);
+
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(headers)
+        .with_body(Some(body.into()));
+
+    let req = Request::new_with_init(url, &init).map_err(|_| SlackApiError {
+        status: 0,
+        code: "request_build_failed".to_string(),
+        needed_scope: None,
+        detail: Some(format!("failed to construct {method_name} request")),
+        oauth_scopes: None,
+    })?;
+    let mut resp = Fetch::Request(req)
+        .send()
+        .await
+        .map_err(|_| SlackApiError {
+            status: 0,
+            code: "network_error".to_string(),
+            needed_scope: None,
+            detail: Some(format!("failed to send {method_name} request")),
+            oauth_scopes: None,
+        })?;
+    let status = resp.status_code();
+    let oauth_scopes = resp
+        .headers()
+        .get("x-oauth-scopes")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    let text = resp.text().await.unwrap_or_default();
+    parse_slack_api_response(method_name, status, &text, oauth_scopes)
 }
 
 /// Posts a JSON message payload to a validated Slack `response_url`.
@@ -167,16 +276,19 @@ pub async fn post_response_url(response_url: &str, payload: &Value) -> Result<()
     Ok(())
 }
 
-/// Opens a Block Kit modal via Slack's `views.open` API.
-pub async fn open_modal(bot_token: &str, trigger_id: &str, view: &Value) -> Result<()> {
+/// Opens a Block Kit modal via Slack's `views.open` API, returning any `x-oauth-scopes` header.
+pub async fn open_modal(
+    bot_token: &str,
+    trigger_id: &str,
+    view: &Value,
+) -> std::result::Result<Option<String>, SlackApiError> {
     let payload = json!({
         "trigger_id": trigger_id,
         "view": view,
     });
     slack_api_post("views.open", VIEWS_OPEN_URL, bot_token, &payload)
         .await
-        .map(|_| ())
-        .map_err(|err| Error::RustError(format!("Slack views.open failed: {err}")))
+        .map(|resp| resp.oauth_scopes)
 }
 
 /// Pushes a stacked Block Kit modal onto an existing modal via Slack's `views.push` API.
@@ -211,16 +323,166 @@ pub async fn update_modal(
         .map_err(|err| Error::RustError(format!("Slack views.update failed: {err}")))
 }
 
-/// Publishes a user's App Home tab view via Slack's `views.publish` API.
-pub async fn publish_home_view(bot_token: &str, user_id: &str, view: &Value) -> Result<()> {
+/// Publishes a user's App Home tab view via Slack's `views.publish` API, returning any `x-oauth-scopes` header.
+pub async fn publish_home_view(
+    bot_token: &str,
+    user_id: &str,
+    view: &Value,
+) -> std::result::Result<Option<String>, SlackApiError> {
     let payload = json!({
         "user_id": user_id,
         "view": view,
     });
     slack_api_post("views.publish", VIEWS_PUBLISH_URL, bot_token, &payload)
         .await
-        .map(|_| ())
-        .map_err(|err| Error::RustError(format!("Slack views.publish failed: {err}")))
+        .map(|resp| resp.oauth_scopes)
+}
+
+/// Checks the active bot token via `auth.test` and returns `team_id` + `x-oauth-scopes`.
+pub async fn auth_test(bot_token: &str) -> std::result::Result<AuthTestResult, SlackApiError> {
+    let resp = slack_api_post("auth.test", AUTH_TEST_URL, bot_token, &json!({})).await?;
+    let team_id = resp
+        .body
+        .get("team_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    Ok(AuthTestResult {
+        team_id,
+        oauth_scopes: resp.oauth_scopes,
+    })
+}
+
+/// Exchanges an OAuth v2 authorization code for a single-workspace bot token.
+pub async fn exchange_oauth_v2_code(
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    redirect_uri: &str,
+) -> std::result::Result<OAuthV2AccessResult, SlackApiError> {
+    let resp = slack_api_form_post(
+        "oauth.v2.access",
+        OAUTH_V2_ACCESS_URL,
+        &[
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+        ],
+    )
+    .await?;
+
+    let access_token = resp
+        .body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| SlackApiError {
+            status: 200,
+            code: "missing_access_token".to_string(),
+            needed_scope: None,
+            detail: Some("oauth.v2.access response omitted access_token".to_string()),
+            oauth_scopes: resp.oauth_scopes.clone(),
+        })?;
+    let team_id = resp
+        .body
+        .get("team")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| SlackApiError {
+            status: 200,
+            code: "missing_team_id".to_string(),
+            needed_scope: None,
+            detail: Some("oauth.v2.access response omitted team.id".to_string()),
+            oauth_scopes: resp.oauth_scopes.clone(),
+        })?;
+    let app_id = resp
+        .body
+        .get("app_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let scope = resp
+        .body
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .or(resp.oauth_scopes)
+        .unwrap_or_default();
+
+    Ok(OAuthV2AccessResult {
+        access_token,
+        scope,
+        team_id,
+        app_id,
+    })
+}
+
+/// Rotates a single-use Slack App Configuration refresh token (`xoxe-1-...`).
+pub async fn rotate_config_token(
+    refresh_token: &str,
+) -> std::result::Result<RotatedConfigToken, SlackApiError> {
+    let resp = slack_api_form_post(
+        "tooling.tokens.rotate",
+        TOOLING_TOKENS_ROTATE_URL,
+        &[("refresh_token", refresh_token)],
+    )
+    .await?;
+
+    let access_token = resp
+        .body
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| SlackApiError {
+            status: 200,
+            code: "missing_config_token".to_string(),
+            needed_scope: None,
+            detail: Some("tooling.tokens.rotate omitted token".to_string()),
+            oauth_scopes: None,
+        })?;
+    let new_refresh = resp
+        .body
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| SlackApiError {
+            status: 200,
+            code: "missing_refresh_token".to_string(),
+            needed_scope: None,
+            detail: Some("tooling.tokens.rotate omitted refresh_token".to_string()),
+            oauth_scopes: None,
+        })?;
+
+    Ok(RotatedConfigToken {
+        access_token,
+        refresh_token: new_refresh,
+    })
+}
+
+/// Updates an existing Slack app's manifest via `apps.manifest.update`.
+pub async fn update_app_manifest(
+    config_access_token: &str,
+    app_id: &str,
+    manifest_json: &str,
+) -> std::result::Result<(), SlackApiError> {
+    let payload = json!({
+        "app_id": app_id,
+        "manifest": manifest_json,
+    });
+    slack_api_post(
+        "apps.manifest.update",
+        APPS_MANIFEST_UPDATE_URL,
+        config_access_token,
+        &payload,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Resolves a Slack user ID from an email address via `users.lookupByEmail`.
@@ -240,6 +502,7 @@ pub async fn lookup_user_by_email(
         code: "request_build_failed".to_string(),
         needed_scope: None,
         detail: Some("failed to construct users.lookupByEmail request".to_string()),
+        oauth_scopes: None,
     })?;
     let mut resp = Fetch::Request(req)
         .send()
@@ -249,12 +512,20 @@ pub async fn lookup_user_by_email(
             code: "network_error".to_string(),
             needed_scope: None,
             detail: Some("failed to send users.lookupByEmail request".to_string()),
+            oauth_scopes: None,
         })?;
     let status = resp.status_code();
+    let oauth_scopes = resp
+        .headers()
+        .get("x-oauth-scopes")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
     let text = resp.text().await.unwrap_or_default();
-    let parsed = parse_slack_api_response("users.lookupByEmail", status, &text)?;
+    let parsed = parse_slack_api_response("users.lookupByEmail", status, &text, oauth_scopes)?;
 
     parsed
+        .body
         .get("user")
         .and_then(|u| u.get("id"))
         .and_then(Value::as_str)
@@ -265,6 +536,7 @@ pub async fn lookup_user_by_email(
             code: "missing_user_id".to_string(),
             needed_scope: None,
             detail: Some("users.lookupByEmail response omitted user.id".to_string()),
+            oauth_scopes: parsed.oauth_scopes,
         })
 }
 
@@ -282,6 +554,7 @@ pub async fn open_dm_channel(
     .await?;
 
     parsed
+        .body
         .get("channel")
         .and_then(|c| c.get("id"))
         .and_then(Value::as_str)
@@ -292,6 +565,7 @@ pub async fn open_dm_channel(
             code: "missing_channel_id".to_string(),
             needed_scope: None,
             detail: Some("conversations.open response omitted channel.id".to_string()),
+            oauth_scopes: parsed.oauth_scopes,
         })
 }
 
@@ -308,11 +582,13 @@ pub async fn post_chat_message(
     )
     .await?;
     let channel = parsed
+        .body
         .get("channel")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
     let ts = parsed
+        .body
         .get("ts")
         .and_then(Value::as_str)
         .unwrap_or_default()

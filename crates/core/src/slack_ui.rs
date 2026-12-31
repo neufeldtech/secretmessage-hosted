@@ -7,8 +7,8 @@ pub use crate::preferences::{DELIVERY_SLACK, DELIVERY_WEB_NOTIFY, DELIVERY_WEB_S
 use crate::slack_models::{
     ModalMetadata, PreferencesModalMetadata, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_SELECT,
     ACTION_HOME_PREF_DELIVERY, ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE,
-    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES, ACTION_READ_SECRET,
-    ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
+    ACTION_HOME_REVOKE_WEB_SECRET, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
 use serde_json::{json, Map, Value};
 
@@ -22,6 +22,35 @@ pub const EXPIRY_DATETIME_BLOCK_ID: &str = "expiry_datetime_block";
 pub const EXPIRY_DATETIME_ACTION_ID: &str = "expiry_datetime_input";
 pub const EXPIRY_PRESETS_BLOCK_ID: &str = "expiry_presets_block";
 pub const PERSONAL_SETTINGS_BLOCK_ID: &str = "personal_settings_block";
+pub const UPGRADE_NOTICE_BLOCK_ID: &str = "upgrade_notice_block";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeNotice {
+    pub summary: String,
+    pub upgrade_url: String,
+}
+
+fn upgrade_notice_block(notice: &UpgradeNotice) -> Value {
+    json!({
+        "type": "section",
+        "block_id": UPGRADE_NOTICE_BLOCK_ID,
+        "text": {
+            "type": "mrkdwn",
+            "text": format!(":warning: *App update needed*\n{}", notice.summary)
+        },
+        "accessory": {
+            "type": "button",
+            "style": "primary",
+            "action_id": ACTION_OPEN_UPGRADE_URL,
+            "text": {
+                "type": "plain_text",
+                "text": "Update App",
+                "emoji": true
+            },
+            "url": notice.upgrade_url
+        }
+    })
+}
 
 pub const PREF_INLINE_MODE_BLOCK_ID: &str = "pref_inline_mode_block";
 pub const PREF_INLINE_MODE_ACTION_ID: &str = "pref_inline_mode_input";
@@ -141,6 +170,7 @@ pub fn build_create_secret_modal(
     active_preset: Option<&str>,
     default_delivery: &str,
     prefs_summary: &str,
+    upgrade_notice: Option<&UpgradeNotice>,
     expiry_rev: u32,
     delivery_rev: u32,
 ) -> Value {
@@ -178,6 +208,111 @@ pub fn build_create_secret_modal(
         quick_expiry_select["initial_option"] = expiry_preset_option(preset);
     }
 
+    let mut blocks = vec![
+        json!({
+            "type": "input",
+            "block_id": SECRET_TEXT_BLOCK_ID,
+            "label": {
+                "type": "plain_text",
+                "text": "Secret message"
+            },
+            "hint": {
+                "type": "plain_text",
+                "text": "Max 3,000 characters. Deleted immediately after being read once."
+            },
+            "element": secret_element
+        }),
+        json!({
+            "type": "input",
+            "block_id": SECRET_LABEL_BLOCK_ID,
+            "optional": true,
+            "label": {
+                "type": "plain_text",
+                "text": "Label"
+            },
+            "hint": {
+                "type": "plain_text",
+                "text": "Shown on the envelope or external link before opening. Do not put secret data here."
+            },
+            "element": {
+                "type": "plain_text_input",
+                "action_id": SECRET_LABEL_ACTION_ID,
+                "max_length": MAX_API_LABEL_CHARS,
+                "placeholder": {
+                    "type": "plain_text",
+                    "text": "e.g. Staging DB password"
+                }
+            }
+        }),
+        json!({
+            "type": "input",
+            "block_id": delivery_mode_block_id(delivery_rev),
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "Delivery"
+            },
+            "element": {
+                "type": "static_select",
+                "action_id": DELIVERY_MODE_ACTION_ID,
+                "initial_option": delivery_mode_option(default_delivery),
+                "options": delivery_mode_options()
+            }
+        }),
+        json!({
+            "type": "input",
+            "block_id": expiry_datetime_block_id(expiry_rev),
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "Expires at"
+            },
+            "hint": {
+                "type": "plain_text",
+                "text": "Auto-deletes if unopened (max 30 days)."
+            },
+            "element": {
+                "type": "datetimepicker",
+                "action_id": EXPIRY_DATETIME_ACTION_ID,
+                "initial_date_time": initial_expiry_unix
+            }
+        }),
+        json!({
+            "type": "section",
+            "block_id": expiry_presets_block_id(expiry_rev),
+            "text": {
+                "type": "mrkdwn",
+                "text": "*Quick expiry*"
+            },
+            "accessory": quick_expiry_select
+        }),
+        json!({
+            "type": "divider"
+        }),
+        json!({
+            "type": "section",
+            "block_id": PERSONAL_SETTINGS_BLOCK_ID,
+            "text": {
+                "type": "mrkdwn",
+                "text": format!("*Personal settings*\n{prefs_summary}")
+            },
+            "accessory": {
+                "type": "button",
+                "action_id": ACTION_OPEN_PREFERENCES,
+                "text": {
+                    "type": "plain_text",
+                    "text": "⚙️ Settings",
+                    "emoji": true
+                },
+                "value": "prefs"
+            }
+        }),
+    ];
+
+    if let Some(notice) = upgrade_notice {
+        blocks.push(upgrade_notice_block(notice));
+    }
+
     json!({
         "type": "modal",
         "callback_id": MODAL_CALLBACK_ID,
@@ -194,112 +329,70 @@ pub fn build_create_secret_modal(
             "text": "Cancel"
         },
         "private_metadata": private_metadata,
-        "blocks": [
-            {
-                "type": "input",
-                "block_id": SECRET_TEXT_BLOCK_ID,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Secret message"
-                },
-                "hint": {
-                    "type": "plain_text",
-                    "text": "Max 3,000 characters. Deleted immediately after being read once."
-                },
-                "element": secret_element
-            },
-            {
-                "type": "input",
-                "block_id": SECRET_LABEL_BLOCK_ID,
-                "optional": true,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Label"
-                },
-                "hint": {
-                    "type": "plain_text",
-                    "text": "Shown on the envelope or external link before opening. Do not put secret data here."
-                },
-                "element": {
-                    "type": "plain_text_input",
-                    "action_id": SECRET_LABEL_ACTION_ID,
-                    "max_length": MAX_API_LABEL_CHARS,
-                    "placeholder": {
-                        "type": "plain_text",
-                        "text": "e.g. Staging DB password"
-                    }
-                }
-            },
-            {
-                "type": "input",
-                "block_id": delivery_mode_block_id(delivery_rev),
-                "optional": false,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Delivery"
-                },
-                "element": {
-                    "type": "static_select",
-                    "action_id": DELIVERY_MODE_ACTION_ID,
-                    "initial_option": delivery_mode_option(default_delivery),
-                    "options": delivery_mode_options()
-                }
-            },
-            {
-                "type": "input",
-                "block_id": expiry_datetime_block_id(expiry_rev),
-                "optional": false,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Expires at"
-                },
-                "hint": {
-                    "type": "plain_text",
-                    "text": "Auto-deletes if unopened (max 30 days)."
-                },
-                "element": {
-                    "type": "datetimepicker",
-                    "action_id": EXPIRY_DATETIME_ACTION_ID,
-                    "initial_date_time": initial_expiry_unix
-                }
-            },
-            {
-                "type": "section",
-                "block_id": expiry_presets_block_id(expiry_rev),
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "*Quick expiry*"
-                },
-                "accessory": quick_expiry_select
-            },
-            {
-                "type": "divider"
-            },
-            {
-                "type": "section",
-                "block_id": PERSONAL_SETTINGS_BLOCK_ID,
-                "text": {
-                    "type": "mrkdwn",
-                    "text": format!("*Personal settings*\n{prefs_summary}")
-                },
-                "accessory": {
-                    "type": "button",
-                    "action_id": ACTION_OPEN_PREFERENCES,
-                    "text": {
-                        "type": "plain_text",
-                        "text": "⚙️ Settings",
-                        "emoji": true
-                    },
-                    "value": "prefs"
-                }
-            }
-        ]
+        "blocks": blocks
     })
 }
 
 /// Builds the stacked preferences modal pushed via `views.push` from the `⚙️ Settings` button.
-pub fn build_preferences_modal(prefs: &UserPreferences, meta: &PreferencesModalMetadata) -> Value {
+pub fn build_preferences_modal(
+    prefs: &UserPreferences,
+    meta: &PreferencesModalMetadata,
+    upgrade_notice: Option<&UpgradeNotice>,
+) -> Value {
     let private_metadata = serde_json::to_string(meta).unwrap_or_default();
+
+    let mut blocks = vec![
+        json!({
+            "type": "input",
+            "block_id": PREF_INLINE_MODE_BLOCK_ID,
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "When typing text after the slash command"
+            },
+            "element": {
+                "type": "static_select",
+                "action_id": PREF_INLINE_MODE_ACTION_ID,
+                "initial_option": inline_mode_option(prefs.always_open_modal),
+                "options": inline_mode_options()
+            }
+        }),
+        json!({
+            "type": "input",
+            "block_id": PREF_EXPIRY_BLOCK_ID,
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "Default expiry"
+            },
+            "element": {
+                "type": "static_select",
+                "action_id": PREF_EXPIRY_ACTION_ID,
+                "initial_option": expiry_preset_option(&prefs.default_expiry_preset),
+                "options": expiry_preset_options()
+            }
+        }),
+        json!({
+            "type": "input",
+            "block_id": PREF_DELIVERY_BLOCK_ID,
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "Default delivery"
+            },
+            "element": {
+                "type": "static_select",
+                "action_id": PREF_DELIVERY_ACTION_ID,
+                "initial_option": delivery_mode_option(&prefs.default_delivery),
+                "options": delivery_mode_options()
+            }
+        }),
+    ];
+
+    if let Some(notice) = upgrade_notice {
+        blocks.push(json!({ "type": "divider" }));
+        blocks.push(upgrade_notice_block(notice));
+    }
 
     json!({
         "type": "modal",
@@ -317,53 +410,7 @@ pub fn build_preferences_modal(prefs: &UserPreferences, meta: &PreferencesModalM
             "text": "Cancel"
         },
         "private_metadata": private_metadata,
-        "blocks": [
-            {
-                "type": "input",
-                "block_id": PREF_INLINE_MODE_BLOCK_ID,
-                "optional": false,
-                "label": {
-                    "type": "plain_text",
-                    "text": "When typing text after the slash command"
-                },
-                "element": {
-                    "type": "static_select",
-                    "action_id": PREF_INLINE_MODE_ACTION_ID,
-                    "initial_option": inline_mode_option(prefs.always_open_modal),
-                    "options": inline_mode_options()
-                }
-            },
-            {
-                "type": "input",
-                "block_id": PREF_EXPIRY_BLOCK_ID,
-                "optional": false,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Default expiry"
-                },
-                "element": {
-                    "type": "static_select",
-                    "action_id": PREF_EXPIRY_ACTION_ID,
-                    "initial_option": expiry_preset_option(&prefs.default_expiry_preset),
-                    "options": expiry_preset_options()
-                }
-            },
-            {
-                "type": "input",
-                "block_id": PREF_DELIVERY_BLOCK_ID,
-                "optional": false,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Default delivery"
-                },
-                "element": {
-                    "type": "static_select",
-                    "action_id": PREF_DELIVERY_ACTION_ID,
-                    "initial_option": delivery_mode_option(&prefs.default_delivery),
-                    "options": delivery_mode_options()
-                }
-            }
-        ]
+        "blocks": blocks
     })
 }
 
@@ -373,6 +420,7 @@ pub fn build_app_home_view(
     active_links: &[ActiveWebSecretSummary],
     command: &str,
     status_banner: Option<&str>,
+    upgrade_notice: Option<&UpgradeNotice>,
     version: &str,
 ) -> Value {
     let escaped_cmd = escape_slack_mrkdwn(command);
@@ -395,6 +443,10 @@ pub fn build_app_home_view(
                 }
             ]
         }));
+    }
+
+    if let Some(notice) = upgrade_notice {
+        blocks.push(upgrade_notice_block(notice));
     }
 
     blocks.push(json!({
@@ -640,6 +692,8 @@ pub fn build_web_link_ephemeral(
     id_hash: &str,
     expires_at_unix: i64,
     notify_on_open: bool,
+    missing_dm_scopes: bool,
+    upgrade_url: Option<&str>,
 ) -> Value {
     let header = match label {
         Some(l) if !l.is_empty() => format!(
@@ -648,11 +702,84 @@ pub fn build_web_link_ephemeral(
         ),
         _ => ":link: *One-time external link ready*".to_string(),
     };
-    let notify_suffix = if notify_on_open {
+    let notify_suffix = if notify_on_open && !missing_dm_scopes {
         " · You'll get a DM when opened"
     } else {
         ""
     };
+
+    let mut action_elements = vec![
+        json!({
+            "type": "button",
+            "style": "danger",
+            "action_id": ACTION_REVOKE_SECRET,
+            "text": {
+                "type": "plain_text",
+                "text": ":wastebasket: Revoke link",
+                "emoji": true
+            },
+            "value": id_hash
+        }),
+        json!({
+            "type": "button",
+            "action_id": ACTION_DELETE_EPHEMERAL,
+            "text": {
+                "type": "plain_text",
+                "text": "Dismiss",
+                "emoji": true
+            },
+            "value": "delete"
+        }),
+    ];
+
+    let mut blocks = vec![
+        json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": format!("{header}\n`{url}`")
+            }
+        }),
+        json!({
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": format!("One-time link · Expires <!date^{expires_at_unix}^{{date_pretty}} at {{time}}|timestamp {expires_at_unix}>{notify_suffix}")
+                }
+            ]
+        }),
+    ];
+
+    if notify_on_open && missing_dm_scopes {
+        blocks.push(json!({
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": ":warning: DM-on-open alerts require updated Slack permissions and won't deliver until an admin updates the app."
+                }
+            ]
+        }));
+        if let Some(u) = upgrade_url.filter(|s| !s.is_empty()) {
+            action_elements.push(json!({
+                "type": "button",
+                "style": "primary",
+                "action_id": ACTION_OPEN_UPGRADE_URL,
+                "text": {
+                    "type": "plain_text",
+                    "text": "Update App",
+                    "emoji": true
+                },
+                "url": u
+            }));
+        }
+    }
+
+    blocks.push(json!({
+        "type": "actions",
+        "elements": action_elements
+    }));
 
     json!({
         "response_type": "ephemeral",
@@ -660,50 +787,47 @@ pub fn build_web_link_ephemeral(
             {
                 "color": ACCENT_COLOR,
                 "fallback": "One-time external link ready",
-                "blocks": [
-                    {
-                        "type": "section",
-                        "text": {
-                            "type": "mrkdwn",
-                            "text": format!("{header}\n`{url}`")
-                        }
+                "blocks": blocks
+            }
+        ]
+    })
+}
+
+/// Builds an ephemeral prompt telling an admin/user the Slack bot token needs reconnecting.
+pub fn build_token_reconnect_ephemeral(upgrade_url: Option<&str>) -> Value {
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*:warning: Slack connection needs reconnecting*\nThe stored Slack bot token was revoked or invalidated (often after a workspace reinstall). Reconnect the app to restore `/secret`."
+        }
+    })];
+    if let Some(u) = upgrade_url.filter(|s| !s.is_empty()) {
+        blocks.push(json!({
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "action_id": ACTION_OPEN_UPGRADE_URL,
+                    "text": {
+                        "type": "plain_text",
+                        "text": "Reconnect App",
+                        "emoji": true
                     },
-                    {
-                        "type": "context",
-                        "elements": [
-                            {
-                                "type": "mrkdwn",
-                                "text": format!("One-time link · Expires <!date^{expires_at_unix}^{{date_pretty}} at {{time}}|timestamp {expires_at_unix}>{notify_suffix}")
-                            }
-                        ]
-                    },
-                    {
-                        "type": "actions",
-                        "elements": [
-                            {
-                                "type": "button",
-                                "style": "danger",
-                                "action_id": ACTION_REVOKE_SECRET,
-                                "text": {
-                                    "type": "plain_text",
-                                    "text": ":wastebasket: Revoke link",
-                                    "emoji": true
-                                },
-                                "value": id_hash
-                            },
-                            {
-                                "type": "button",
-                                "action_id": ACTION_DELETE_EPHEMERAL,
-                                "text": {
-                                    "type": "plain_text",
-                                    "text": "Dismiss",
-                                    "emoji": true
-                                },
-                                "value": "delete"
-                            }
-                        ]
-                    }
-                ]
+                    "url": u
+                }
+            ]
+        }));
+    }
+
+    json!({
+        "response_type": "ephemeral",
+        "attachments": [
+            {
+                "color": ERROR_COLOR,
+                "fallback": "Slack connection needs reconnecting",
+                "blocks": blocks
             }
         ]
     })
@@ -1001,6 +1125,7 @@ mod tests {
             Some("7d"),
             DELIVERY_SLACK,
             "7d · Slack · Open modal",
+            None,
             0,
             0,
         );
@@ -1075,6 +1200,10 @@ mod tests {
         assert_eq!(meta.expiry_rev, 0);
         assert_eq!(meta.delivery_rev, 0);
 
+        let notice = UpgradeNotice {
+            summary: "Missing permissions: `chat:write`".to_string(),
+            upgrade_url: "https://example.workers.dev/upgrade?t=abc".to_string(),
+        };
         let updated = build_create_secret_modal(
             "https://hooks.slack.com/commands/1",
             1_799_000_000,
@@ -1082,6 +1211,7 @@ mod tests {
             Some("4h"),
             DELIVERY_WEB_NOTIFY,
             "4h · Web link (DM) · Instant send",
+            Some(&notice),
             2,
             3,
         );
@@ -1099,6 +1229,11 @@ mod tests {
             updated["blocks"][4]["accessory"]["initial_option"]["value"],
             "4h"
         );
+        assert_eq!(updated["blocks"][7]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
+        assert_eq!(
+            updated["blocks"][7]["accessory"]["url"],
+            "https://example.workers.dev/upgrade?t=abc"
+        );
     }
 
     #[test]
@@ -1114,7 +1249,11 @@ mod tests {
             parent_expiry_rev: 1,
             parent_delivery_rev: 2,
         };
-        let modal = build_preferences_modal(&prefs, &meta);
+        let notice = UpgradeNotice {
+            summary: "App Home disabled".to_string(),
+            upgrade_url: "https://example.workers.dev/upgrade?t=xyz".to_string(),
+        };
+        let modal = build_preferences_modal(&prefs, &meta, Some(&notice));
         assert_eq!(modal["callback_id"], PREFERENCES_MODAL_CALLBACK_ID);
         assert!(modal["title"]["text"].as_str().unwrap().chars().count() <= 24);
         assert_eq!(
@@ -1129,6 +1268,8 @@ mod tests {
             modal["blocks"][2]["element"]["initial_option"]["value"],
             DELIVERY_WEB_SILENT
         );
+        assert_eq!(modal["blocks"][3]["type"], "divider");
+        assert_eq!(modal["blocks"][4]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
 
         let links = vec![ActiveWebSecretSummary {
             id_hash: "a".repeat(64),
@@ -1136,9 +1277,17 @@ mod tests {
             expires_at: 1_800_000_000,
             notify_on_open: true,
         }];
-        let home = build_app_home_view(&prefs, &links, "/secret", Some("Saved!"), "0.2.0");
+        let home = build_app_home_view(
+            &prefs,
+            &links,
+            "/secret",
+            Some("Saved!"),
+            Some(&notice),
+            "0.2.0",
+        );
         assert_eq!(home["type"], "home");
         let blocks = home["blocks"].as_array().unwrap();
+        assert_eq!(blocks[2]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
         let serialized = serde_json::to_string(&blocks).unwrap();
         assert!(!serialized.contains("<!here>"));
         assert!(serialized.contains("&lt;!here&gt;"));
@@ -1157,6 +1306,8 @@ mod tests {
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             1_800_000_000,
             true,
+            false,
+            None,
         );
         assert_eq!(msg["response_type"], "ephemeral");
         assert!(msg.get("text").is_none());
@@ -1173,6 +1324,37 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(ctx.contains("DM when opened"));
+
+        let warned = build_web_link_ephemeral(
+            "https://example.workers.dev/s#abc123",
+            None,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            1_800_000_000,
+            true,
+            true,
+            Some("https://example.workers.dev/upgrade?t=u1"),
+        );
+        let w_blocks = warned["attachments"][0]["blocks"].as_array().unwrap();
+        assert!(w_blocks[2]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("DM-on-open alerts require updated Slack permissions"));
+        assert_eq!(
+            w_blocks[3]["elements"][2]["action_id"],
+            ACTION_OPEN_UPGRADE_URL
+        );
+        assert_eq!(
+            w_blocks[3]["elements"][2]["url"],
+            "https://example.workers.dev/upgrade?t=u1"
+        );
+
+        let reconnect =
+            build_token_reconnect_ephemeral(Some("https://example.workers.dev/upgrade?t=rec"));
+        assert_eq!(reconnect["response_type"], "ephemeral");
+        assert_eq!(
+            reconnect["attachments"][0]["blocks"][1]["elements"][0]["url"],
+            "https://example.workers.dev/upgrade?t=rec"
+        );
 
         let revoked = build_revoked_ephemeral(true);
         assert_eq!(revoked["replace_original"], true);
