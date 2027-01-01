@@ -50,6 +50,8 @@ jobs:
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID || '' }}
           SLACK_COMMAND: ${{ vars.SLACK_COMMAND || '/secret' }}
           ALLOWED_TEAM_ID: ${{ vars.ALLOWED_TEAM_ID || '' }}
+          ADMIN_USER_IDS: ${{ vars.ADMIN_USER_IDS || '' }}
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID || '' }}
         run: |
           node -e '
           const fs = require("fs");
@@ -62,6 +64,12 @@ jobs:
           cfg.vars = { SLACK_COMMAND: process.env.SLACK_COMMAND };
           if (process.env.ALLOWED_TEAM_ID) {
             cfg.vars.ALLOWED_TEAM_ID = process.env.ALLOWED_TEAM_ID;
+          }
+          if (process.env.ADMIN_USER_IDS) {
+            cfg.vars.ADMIN_USER_IDS = process.env.ADMIN_USER_IDS;
+          }
+          if (process.env.SLACK_CLIENT_ID) {
+            cfg.vars.SLACK_CLIENT_ID = process.env.SLACK_CLIENT_ID;
           }
           fs.writeFileSync("wrangler.ci.jsonc", JSON.stringify(cfg, null, 2) + "\n");
           '

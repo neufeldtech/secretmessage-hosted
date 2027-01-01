@@ -540,7 +540,7 @@ fn api_token_admin_hint(admin_restricted: bool) -> &'static str {
     if admin_restricted {
         "Restricted to configured workspace admins."
     } else {
-        "All workspace members can manage tokens. Set ADMIN_USER_IDS in Worker vars to restrict."
+        "Restricted to Slack workspace admins/owners. Set ADMIN_USER_IDS in Worker vars to override."
     }
 }
 
@@ -992,9 +992,9 @@ pub fn build_app_home_view(
             "`ALLOWED_TEAM_ID` unset"
         };
         let admin_label = if doc.admin_restricted {
-            "`ADMIN_USER_IDS` restricted"
+            "`ADMIN_USER_IDS` allowlist"
         } else {
-            "all members admin"
+            "Slack workspace admins"
         };
         let phone_label = match (doc.oauth_configured, doc.manifest_sync_configured) {
             (true, true) => "OAuth + Manifest Sync",
@@ -1303,11 +1303,16 @@ pub fn build_web_link_ephemeral(
 
 /// Builds an ephemeral prompt telling an admin/user the Slack bot token needs reconnecting.
 pub fn build_token_reconnect_ephemeral(upgrade_url: Option<&str>) -> Value {
+    let body = if upgrade_url.filter(|s| !s.is_empty()).is_some() {
+        "*:warning: Slack connection needs reconnecting*\nThe stored Slack bot token was revoked or invalidated (often after a workspace reinstall). Reconnect the app to restore `/secret`."
+    } else {
+        "*:warning: Slack connection needs reconnecting*\nThe stored Slack bot token was revoked or invalidated (often after a workspace reinstall). Ask a workspace admin (or update `SLACK_BOT_TOKEN` via Wrangler / set `ADMIN_USER_IDS`) to reconnect the app."
+    };
     let mut blocks = vec![json!({
         "type": "section",
         "text": {
             "type": "mrkdwn",
-            "text": "*:warning: Slack connection needs reconnecting*\nThe stored Slack bot token was revoked or invalidated (often after a workspace reinstall). Reconnect the app to restore `/secret`."
+            "text": body
         }
     })];
     if let Some(u) = upgrade_url.filter(|s| !s.is_empty()) {
@@ -1922,7 +1927,7 @@ mod tests {
         let list_json = serde_json::to_string(&list_modal).unwrap();
         assert!(list_json.contains(ACTION_MODAL_REVOKE_API_TOKEN));
         assert!(list_json.contains("Never used"));
-        assert!(list_json.contains("All workspace members can manage tokens."));
+        assert!(list_json.contains("Restricted to Slack workspace admins/owners."));
         assert!(list_json.contains("&lt;!here&gt;"));
         assert!(list_json.contains("∗key∗"));
         assert!(!list_json.contains("<!here>"));

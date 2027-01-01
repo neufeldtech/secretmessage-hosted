@@ -312,6 +312,13 @@ pub fn build_bots_info_url(bot_id: &str) -> String {
         .to_string()
 }
 
+/// Builds Slack's `users.info` URL with safe query-parameter encoding.
+pub fn build_users_info_url(user_id: &str) -> String {
+    Url::parse_with_params("https://slack.com/api/users.info", &[("user", user_id)])
+        .expect("static Slack API URL is valid")
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,6 +530,14 @@ mod tests {
         assert_eq!(
             build_bots_info_url("B0123ABCD"),
             "https://slack.com/api/bots.info?bot=B0123ABCD"
+        );
+        assert_eq!(
+            build_users_info_url("U0123ABCD"),
+            "https://slack.com/api/users.info?user=U0123ABCD"
+        );
+        assert_eq!(
+            build_users_info_url("U01&extra=1"),
+            "https://slack.com/api/users.info?user=U01%26extra%3D1"
         );
     }
 

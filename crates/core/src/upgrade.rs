@@ -1,4 +1,5 @@
 use hmac::{Hmac, Mac};
+use serde_json::Value;
 use sha2::Sha256;
 use url::form_urlencoded::Serializer;
 
@@ -133,19 +134,60 @@ pub fn evaluate_upgrade(
     }
 }
 
-/// Returns `true` if `ADMIN_USER_IDS` is unset/empty (all workspace users) or contains `user_id`.
-pub fn is_admin_user(admin_user_ids_csv: Option<&str>, user_id: &str) -> bool {
+/// Evaluates the explicit `ADMIN_USER_IDS` CSV allowlist.
+///
+/// - Returns `Some(false)` if `user_id` is empty.
+/// - Returns `Some(true)` / `Some(false)` if `ADMIN_USER_IDS` contains at least one non-empty entry.
+/// - Returns `None` if `ADMIN_USER_IDS` is unset or empty, signalling the caller to resolve
+///   workspace admin status via Slack `users.info` (and fail closed on any error).
+pub fn check_admin_allowlist(admin_user_ids_csv: Option<&str>, user_id: &str) -> Option<bool> {
     let trimmed_user = user_id.trim();
     if trimmed_user.is_empty() {
-        return false;
+        return Some(false);
     }
-    let Some(csv) = admin_user_ids_csv.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-    csv.split(',')
+    let csv = admin_user_ids_csv?;
+    let mut allowed_ids = csv
+        .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .any(|allowed| allowed == trimmed_user)
+        .peekable();
+    allowed_ids.peek()?;
+    Some(allowed_ids.any(|allowed| allowed == trimmed_user))
+}
+
+/// Returns `true` only if `ADMIN_USER_IDS` is configured and explicitly lists `user_id`.
+/// Fails closed (`false`) when `ADMIN_USER_IDS` is unset or empty.
+pub fn is_admin_user(admin_user_ids_csv: Option<&str>, user_id: &str) -> bool {
+    check_admin_allowlist(admin_user_ids_csv, user_id).unwrap_or(false)
+}
+
+/// Returns `true` only if a Slack `users.info` `user` object represents an active,
+/// non-bot, non-guest workspace admin/owner matching `expected_user_id`.
+pub fn parse_slack_user_is_workspace_admin(user_obj: &Value, expected_user_id: &str) -> bool {
+    let expected = expected_user_id.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    let Some(actual_id) = user_obj.get("id").and_then(Value::as_str).map(str::trim) else {
+        return false;
+    };
+    if actual_id != expected {
+        return false;
+    }
+    if user_obj.get("deleted").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if user_obj.get("is_bot").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if user_obj.get("is_restricted").and_then(Value::as_bool) == Some(true)
+        || user_obj.get("is_ultra_restricted").and_then(Value::as_bool) == Some(true)
+    {
+        return false;
+    }
+    user_obj.get("is_primary_owner").and_then(Value::as_bool) == Some(true)
+        || user_obj.get("is_owner").and_then(Value::as_bool) == Some(true)
+        || user_obj.get("is_admin").and_then(Value::as_bool) == Some(true)
 }
 
 fn is_valid_token_claim_id(raw: &str) -> bool {
@@ -525,11 +567,76 @@ mod tests {
 
     #[test]
     fn checks_admin_user_allowlist() {
-        assert!(is_admin_user(None, "U123"));
-        assert!(is_admin_user(Some("   "), "U123"));
+        assert_eq!(check_admin_allowlist(None, "U123"), None);
+        assert_eq!(check_admin_allowlist(Some("   "), "U123"), None);
+        assert_eq!(check_admin_allowlist(Some(" , , "), "U123"), None);
+        assert_eq!(check_admin_allowlist(Some("U111, U222"), ""), Some(false));
+        assert_eq!(check_admin_allowlist(None, ""), Some(false));
+        assert_eq!(
+            check_admin_allowlist(Some("U111, U222"), "U222"),
+            Some(true)
+        );
+        assert_eq!(
+            check_admin_allowlist(Some("U111, U222"), "U333"),
+            Some(false)
+        );
+
+        assert!(!is_admin_user(None, "U123"));
+        assert!(!is_admin_user(Some("   "), "U123"));
+        assert!(!is_admin_user(Some(" , , "), "U123"));
         assert!(!is_admin_user(Some("U111, U222"), ""));
         assert!(is_admin_user(Some("U111, U222"), "U222"));
         assert!(!is_admin_user(Some("U111, U222"), "U333"));
+    }
+
+    #[test]
+    fn parses_slack_user_workspace_admin_status_strictly() {
+        use serde_json::json;
+
+        assert!(parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": true }),
+            "U123"
+        ));
+        assert!(parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_owner": true }),
+            "U123"
+        ));
+        assert!(parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_primary_owner": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": false, "is_owner": false }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": true, "deleted": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": true, "is_bot": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": true, "is_restricted": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": true, "is_ultra_restricted": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "is_admin": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U999", "is_admin": true }),
+            "U123"
+        ));
+        assert!(!parse_slack_user_is_workspace_admin(
+            &json!({ "id": "U123", "is_admin": true }),
+            ""
+        ));
     }
 
     #[test]

@@ -267,9 +267,10 @@ pub async fn insert_api_token(
     token_hash: &str,
     token_prefix: &str,
     created_at: i64,
+    created_by_user_id: Option<&str>,
 ) -> Result<()> {
     db.prepare(
-        "INSERT INTO api_tokens (token_id, name, token_hash, token_prefix, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO api_tokens (token_id, name, token_hash, token_prefix, created_at, created_by_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )
     .bind(&[
         JsValue::from_str(token_id),
@@ -277,6 +278,7 @@ pub async fn insert_api_token(
         JsValue::from_str(token_hash),
         JsValue::from_str(token_prefix),
         JsValue::from_f64(created_at as f64),
+        opt_str(created_by_user_id),
     ])?
     .run()
     .await?;
@@ -312,11 +314,13 @@ pub async fn revoke_api_token_by_id(
     db: &D1Database,
     token_id: &str,
     revoked_at: i64,
+    revoked_by_user_id: Option<&str>,
 ) -> Result<bool> {
     let result = db
-        .prepare("UPDATE api_tokens SET revoked_at = ?1 WHERE token_id = ?2 AND revoked_at IS NULL")
+        .prepare("UPDATE api_tokens SET revoked_at = ?1, revoked_by_user_id = ?2 WHERE token_id = ?3 AND revoked_at IS NULL")
         .bind(&[
             JsValue::from_f64(revoked_at as f64),
+            opt_str(revoked_by_user_id),
             JsValue::from_str(token_id),
         ])?
         .run()

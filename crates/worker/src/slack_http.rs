@@ -1,5 +1,6 @@
 use secretmessage_core::{
-    build_bots_info_url, build_lookup_by_email_url, encode_form_pairs, validate_response_url,
+    build_bots_info_url, build_lookup_by_email_url, build_users_info_url, encode_form_pairs,
+    parse_slack_user_is_workspace_admin, validate_response_url,
 };
 use serde_json::{json, Value};
 use std::fmt;
@@ -424,6 +425,46 @@ pub async fn get_bot_info(
             .map(ToOwned::to_owned)
     });
     Ok(BotInfoResult { app_id, icon_url })
+}
+
+/// Checks whether `user_id` is an active, non-bot, non-guest Slack workspace admin/owner
+/// via `users.info` (requires `users:read`).
+pub async fn check_user_workspace_admin(
+    bot_token: &str,
+    user_id: &str,
+) -> std::result::Result<bool, SlackApiError> {
+    let url = build_users_info_url(user_id);
+    let headers = Headers::new();
+    let _ = headers.set("Authorization", &format!("Bearer {bot_token}"));
+
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get).with_headers(headers);
+
+    let req = Request::new_with_init(&url, &init).map_err(|_| SlackApiError {
+        status: 0,
+        code: "request_build_failed".to_string(),
+        needed_scope: None,
+        detail: Some("failed to construct users.info request".to_string()),
+        oauth_scopes: None,
+    })?;
+    let mut resp = Fetch::Request(req)
+        .send()
+        .await
+        .map_err(|_| SlackApiError {
+            status: 0,
+            code: "network_error".to_string(),
+            needed_scope: None,
+            detail: Some("failed to send users.info request".to_string()),
+            oauth_scopes: None,
+        })?;
+    let status = resp.status_code();
+    let text = resp.text().await.unwrap_or_default();
+    let parsed = parse_slack_api_response("users.info", status, &text, None)?;
+    Ok(parsed
+        .body
+        .get("user")
+        .map(|u| parse_slack_user_is_workspace_admin(u, user_id))
+        .unwrap_or(false))
 }
 
 /// Exchanges an OAuth v2 authorization code for a single-workspace bot token.

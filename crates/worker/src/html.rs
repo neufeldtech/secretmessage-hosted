@@ -185,7 +185,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
     let admin_label = if model.admin_restricted {
         r#"<span class="ok">restricted</span>"#
     } else {
-        r#"<span class="muted">all workspace members (optional)</span>"#
+        r#"<span class="ok">Slack workspace admins (default)</span>"#
     };
     let upgrade_mode = match (model.oauth_configured, model.manifest_sync_configured) {
         (true, true) => "OAuth reinstall + Manifest Auto-Sync enabled",

@@ -1,4 +1,4 @@
-use secretmessage_core::{is_admin_user, normalize_command, MIN_PEPPER_LEN};
+use secretmessage_core::{normalize_command, MIN_PEPPER_LEN};
 use serde::Serialize;
 use worker::js_sys::{self, Function, Reflect, Uint8Array};
 use worker::wasm_bindgen::JsCast;
@@ -68,10 +68,6 @@ pub fn admin_user_ids_raw(env: &Env) -> Option<String> {
         .ok()
         .map(|v| v.to_string())
         .filter(|s| !s.trim().is_empty())
-}
-
-pub fn is_upgrade_admin(env: &Env, user_id: &str) -> bool {
-    is_admin_user(admin_user_ids_raw(env).as_deref(), user_id)
 }
 
 pub fn static_bot_token(env: &Env) -> Option<String> {

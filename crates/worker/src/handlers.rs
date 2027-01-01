@@ -1,8 +1,8 @@
 use crate::config::{
-    admin_user_ids_raw, allowed_team_id, config_status_with_d1_token, is_upgrade_admin,
-    load_base_secrets, log_error, log_warn, now_unix_secs, oauth_configured, random_bytes,
-    slack_client_id, slack_client_secret, slack_command, slack_config_refresh_token_secret,
-    static_bot_token, APP_VERSION,
+    admin_user_ids_raw, allowed_team_id, config_status_with_d1_token, load_base_secrets, log_error,
+    log_info, log_warn, now_unix_secs, oauth_configured, random_bytes, slack_client_id,
+    slack_client_secret, slack_command, slack_config_refresh_token_secret, static_bot_token,
+    APP_VERSION,
 };
 use crate::db::{
     delete_secret_by_owner, delete_secret_by_user, delete_secret_unconditional,
@@ -17,10 +17,10 @@ use crate::html::{
     render_web_reveal_page, HomePageModel, UpgradePageModel,
 };
 use crate::slack_http::{
-    auth_test, exchange_oauth_v2_code, fetch_latest_github_release_tag, get_bot_info,
-    lookup_user_by_email, open_dm_channel, open_modal, post_chat_message, post_response_url,
-    publish_home_view, push_modal, rotate_config_token, update_app_manifest, update_modal,
-    SlackApiError,
+    auth_test, check_user_workspace_admin, exchange_oauth_v2_code, fetch_latest_github_release_tag,
+    get_bot_info, lookup_user_by_email, open_dm_channel, open_modal, post_chat_message,
+    post_response_url, publish_home_view, push_modal, rotate_config_token, update_app_manifest,
+    update_modal, SlackApiError,
 };
 use futures_util::StreamExt;
 use secretmessage_core::slack_ui::{
@@ -37,20 +37,20 @@ use secretmessage_core::{
     build_modal_validation_errors, build_modal_view_update_response, build_oauth_authorize_url,
     build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
     build_secret_envelope, build_token_reconnect_ephemeral, build_web_link_ephemeral,
-    build_web_opened_notification, classify_slack_bot_icon_url, decrypt_token_v1, decrypt_v1,
-    default_expiry, encode_api_token, encode_api_token_id, encode_secret_id, encrypt_token_v1,
-    encrypt_v1, evaluate_upgrade, expiry_preset_secs, extract_bearer_token, extract_cookie,
-    extract_interaction_payload, has_dm_alert_scopes, hash_api_token, hash_secret_id,
-    is_admin_user, is_newer_version, is_same_origin_post, is_valid_api_token_id, is_valid_id_hash,
-    is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after, normalize_expiry_preset,
-    normalize_scopes_csv, parse_form_param, parse_scopes_csv, parse_slack_event,
-    parse_slash_command, render_slack_manifest_json, sign_oauth_state, sign_upgrade_token,
-    slack_app_general_url, validate_api_token_name, validate_create_secret_request,
-    validate_expiry_timestamp, validate_label, validate_response_url, verify_oauth_state,
-    verify_slack_signature, verify_upgrade_token, AppHomeApiTokens, AppHomeDoctorSummary,
-    CreateSecretRequest, DeliveryTarget, InteractionPayload, ModalMetadata,
-    PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice, UserPreferences,
-    ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
+    build_web_opened_notification, check_admin_allowlist, classify_slack_bot_icon_url,
+    decrypt_token_v1, decrypt_v1, default_expiry, encode_api_token, encode_api_token_id,
+    encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade, expiry_preset_secs,
+    extract_bearer_token, extract_cookie, extract_interaction_payload, has_dm_alert_scopes,
+    hash_api_token, hash_secret_id, is_newer_version, is_same_origin_post, is_valid_api_token_id,
+    is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after,
+    normalize_expiry_preset, normalize_scopes_csv, parse_form_param, parse_scopes_csv,
+    parse_slack_event, parse_slash_command, render_slack_manifest_json, sign_oauth_state,
+    sign_upgrade_token, slack_app_general_url, validate_api_token_name,
+    validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_token,
+    AppHomeApiTokens, AppHomeDoctorSummary, CreateSecretRequest, DeliveryTarget,
+    InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice,
+    UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
     ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
     ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN,
     ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
@@ -188,15 +188,68 @@ fn is_token_disconnected_error(code: &str) -> bool {
     )
 }
 
-fn build_upgrade_url_if_admin(
+async fn resolve_is_admin_csv(
+    admin_csv: Option<&str>,
+    bot_token: Option<&str>,
+    user_id: &str,
+) -> bool {
+    if let Some(allowed) = check_admin_allowlist(admin_csv, user_id) {
+        return allowed;
+    }
+    let Some(tok) = bot_token.filter(|s| !s.trim().is_empty()) else {
+        return false;
+    };
+    match check_user_workspace_admin(tok, user_id).await {
+        Ok(is_admin) => is_admin,
+        Err(err) => {
+            log_warn(
+                "admin_users_info_check_failed",
+                json!({ "code": err.code, "status": err.status }),
+            );
+            false
+        }
+    }
+}
+
+async fn resolve_is_admin(env: &Env, bot_token: Option<&str>, user_id: &str) -> bool {
+    let csv = admin_user_ids_raw(env);
+    resolve_is_admin_csv(csv.as_deref(), bot_token, user_id).await
+}
+
+fn build_upgrade_notice_if_admin(
+    origin: &str,
+    encryption_key: &str,
+    state: &AppState,
+    team_id: &str,
+    user_id: &str,
+    is_admin: bool,
+    now: i64,
+) -> Option<UpgradeNotice> {
+    if !is_admin {
+        return None;
+    }
+    let eval = evaluate_upgrade(state.granted_scopes.as_deref(), state.home_tab_enabled);
+    if !eval.needs_upgrade() {
+        return None;
+    }
+    let tok = sign_upgrade_token(encryption_key, team_id, user_id, now)?;
+    Some(UpgradeNotice {
+        summary: eval.short_slack_summary(),
+        upgrade_url: format!("{}/upgrade?t={tok}", origin.trim_end_matches('/')),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_upgrade_url_if_admin(
     env: &Env,
     origin: &str,
     encryption_key: &str,
+    bot_token: Option<&str>,
     team_id: &str,
     user_id: &str,
     now: i64,
 ) -> Option<String> {
-    if !is_upgrade_admin(env, user_id) {
+    if !resolve_is_admin(env, bot_token, user_id).await {
         return None;
     }
     let token = sign_upgrade_token(encryption_key, team_id, user_id, now)?;
@@ -206,10 +259,12 @@ fn build_upgrade_url_if_admin(
     ))
 }
 
-fn build_upgrade_notice_for_user(
+#[allow(clippy::too_many_arguments)]
+async fn build_upgrade_notice_for_user(
     env: &Env,
     origin: &str,
     encryption_key: &str,
+    bot_token: Option<&str>,
     state: &AppState,
     team_id: &str,
     user_id: &str,
@@ -219,8 +274,16 @@ fn build_upgrade_notice_for_user(
     if !eval.needs_upgrade() {
         return None;
     }
-    let upgrade_url =
-        build_upgrade_url_if_admin(env, origin, encryption_key, team_id, user_id, now)?;
+    let upgrade_url = build_upgrade_url_if_admin(
+        env,
+        origin,
+        encryption_key,
+        bot_token,
+        team_id,
+        user_id,
+        now,
+    )
+    .await?;
     Some(UpgradeNotice {
         summary: eval.short_slack_summary(),
         upgrade_url,
@@ -330,16 +393,19 @@ fn query_param(req: &Request, key: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-fn verify_upgrade_session_cookie(
+async fn verify_upgrade_session_cookie(
     req: &Request,
     env: &Env,
     encryption_key: &str,
+    bot_token: Option<&str>,
     now: i64,
 ) -> Option<secretmessage_core::UpgradeTokenClaims> {
     let raw_cookie = req.headers().get("cookie").ok().flatten()?;
     let tok = extract_cookie(&raw_cookie, UPGRADE_SESSION_COOKIE)?;
     let claims = verify_upgrade_token(encryption_key, tok, now)?;
-    if !is_team_allowed(env, &claims.team_id) || !is_upgrade_admin(env, &claims.user_id) {
+    if !is_team_allowed(env, &claims.team_id)
+        || !resolve_is_admin(env, bot_token, &claims.user_id).await
+    {
         return None;
     }
     Some(claims)
@@ -757,14 +823,24 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
     let mut state = load_app_state_safe(db_opt.as_ref()).await;
     let base = load_base_secrets(env).ok();
 
+    let resolved = base
+        .as_ref()
+        .and_then(|(_, key)| resolve_bot_token(env, key, &state));
+    let resolved_tok_str = resolved.as_ref().map(|(tok, _)| tok.as_str());
+
     if let Some(tok) = query_param(req, "t") {
-        let valid = base.as_ref().and_then(|(_, key)| {
-            let claims = verify_upgrade_token(key, &tok, now)?;
-            if !is_team_allowed(env, &claims.team_id) || !is_upgrade_admin(env, &claims.user_id) {
-                return None;
-            }
-            Some(claims)
-        });
+        let valid = match base.as_ref() {
+            Some((_, key)) => match verify_upgrade_token(key, &tok, now) {
+                Some(claims)
+                    if is_team_allowed(env, &claims.team_id)
+                        && resolve_is_admin(env, resolved_tok_str, &claims.user_id).await =>
+                {
+                    Some(claims)
+                }
+                _ => None,
+            },
+            None => None,
+        };
         if valid.is_some() {
             let cookie = cookie_header(
                 UPGRADE_SESSION_COOKIE,
@@ -778,18 +854,17 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
         return redirect_with_cookies(302, "/upgrade?err=invalid_link", &[]);
     }
 
-    let admin_session = base
-        .as_ref()
-        .and_then(|(_, key)| verify_upgrade_session_cookie(req, env, key, now))
-        .is_some();
+    let admin_session = match base.as_ref() {
+        Some((_, key)) => verify_upgrade_session_cookie(req, env, key, resolved_tok_str, now)
+            .await
+            .is_some(),
+        None => false,
+    };
 
     let force_refresh = query_param(req, "refresh").as_deref() == Some("1");
     let synced_ok = query_param(req, "synced").as_deref() == Some("1");
     let err_code = query_param(req, "err");
 
-    let resolved = base
-        .as_ref()
-        .and_then(|(_, key)| resolve_bot_token(env, key, &state));
     let mut token_disconnected = resolved.is_none();
 
     if let Some((ref tok, _)) = resolved {
@@ -886,7 +961,13 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
         Ok(b) => b,
         Err(_) => return Response::error("Service Unavailable", 503),
     };
-    if verify_upgrade_session_cookie(req, env, &encryption_key, now).is_none() {
+    let db_opt = env.d1("DB").ok();
+    let state = load_app_state_safe(db_opt.as_ref()).await;
+    let bot_tok = resolve_bot_token(env, &encryption_key, &state).map(|(tok, _)| tok);
+    if verify_upgrade_session_cookie(req, env, &encryption_key, bot_tok.as_deref(), now)
+        .await
+        .is_none()
+    {
         log_warn(
             "sync_manifest_forbidden",
             json!({ "reason": "invalid_session" }),
@@ -915,11 +996,9 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
     let body_str = std::str::from_utf8(&raw_body).unwrap_or_default();
     let next_target = parse_form_param(body_str, "next").unwrap_or_else(|| "stay".to_string());
 
-    let db = match env.d1("DB") {
-        Ok(d) => d,
-        Err(_) => return redirect_with_cookies(303, "/upgrade?err=db_error", &[]),
+    let Some(db) = db_opt else {
+        return redirect_with_cookies(303, "/upgrade?err=db_error", &[]);
     };
-    let state = load_app_state_safe(Some(&db)).await;
 
     let Some(app_id) = state
         .app_id
@@ -1031,15 +1110,24 @@ async fn handle_oauth_install(req: &Request, env: &Env) -> Result<Response> {
         Err(_) => return Response::error("Service Unavailable", 503),
     };
 
+    let db_opt = env.d1("DB").ok();
+    let state_row = load_app_state_safe(db_opt.as_ref()).await;
+    let bot_tok = resolve_bot_token(env, &encryption_key, &state_row).map(|(tok, _)| tok);
+
     let mut cookies = Vec::new();
-    let claims = if let Some(c) = verify_upgrade_session_cookie(req, env, &encryption_key, now) {
+    let claims = if let Some(c) =
+        verify_upgrade_session_cookie(req, env, &encryption_key, bot_tok.as_deref(), now).await
+    {
         c
     } else if let Some(tok) = query_param(req, "t") {
-        let Some(c) = verify_upgrade_token(&encryption_key, &tok, now)
-            .filter(|c| is_team_allowed(env, &c.team_id) && is_upgrade_admin(env, &c.user_id))
-        else {
+        let Some(c) = verify_upgrade_token(&encryption_key, &tok, now) else {
             return Response::error("Forbidden", 403);
         };
+        if !is_team_allowed(env, &c.team_id)
+            || !resolve_is_admin(env, bot_tok.as_deref(), &c.user_id).await
+        {
+            return Response::error("Forbidden", 403);
+        }
         cookies.push(cookie_header(
             UPGRADE_SESSION_COOKIE,
             &tok,
@@ -1059,8 +1147,6 @@ async fn handle_oauth_install(req: &Request, env: &Env) -> Result<Response> {
         return Response::error("OAuth not configured", 503);
     }
 
-    let db_opt = env.d1("DB").ok();
-    let state_row = load_app_state_safe(db_opt.as_ref()).await;
     let team_pin = allowed_team_id(env).or(state_row.team_id);
 
     let nonce = match random_bytes::<16>() {
@@ -1318,24 +1404,18 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         let origin_bg = origin.clone();
         let key_bg = encryption_key;
         ctx.wait_until(async move {
-            let is_admin = is_admin_user(admin_csv.as_deref(), &user_id);
+            let is_admin =
+                resolve_is_admin_csv(admin_csv.as_deref(), Some(&new_token), &user_id).await;
             let admin_restricted = admin_csv.is_some();
-            let notice = if is_admin {
-                let eval = evaluate_upgrade(
-                    updated_state.granted_scopes.as_deref(),
-                    updated_state.home_tab_enabled,
-                );
-                if eval.needs_upgrade() {
-                    sign_upgrade_token(&key_bg, &team_id, &user_id, now).map(|tok| UpgradeNotice {
-                        summary: eval.short_slack_summary(),
-                        upgrade_url: format!("{}/upgrade?t={tok}", origin_bg.trim_end_matches('/')),
-                    })
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let notice = build_upgrade_notice_if_admin(
+                &origin_bg,
+                &key_bg,
+                &updated_state,
+                &team_id,
+                &user_id,
+                is_admin,
+                now,
+            );
             refresh_app_home(
                 &db,
                 &updated_state,
@@ -1601,17 +1681,6 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
             if is_home_opened {
                 effective_state.home_tab_enabled = Some(true);
             }
-            let notice = user_id_opt.as_deref().and_then(|uid| {
-                build_upgrade_notice_for_user(
-                    env,
-                    &origin,
-                    &encryption_key,
-                    &effective_state,
-                    &team_id,
-                    uid,
-                    now,
-                )
-            });
 
             if let Some(db) = db_opt {
                 let state = app_state;
@@ -1630,7 +1699,21 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                     .await;
                     if is_home_opened {
                         if let Some(user_id) = user_id_opt {
-                            let is_admin = is_admin_user(admin_csv.as_deref(), &user_id);
+                            let is_admin = resolve_is_admin_csv(
+                                admin_csv.as_deref(),
+                                Some(&bot_token),
+                                &user_id,
+                            )
+                            .await;
+                            let notice = build_upgrade_notice_if_admin(
+                                &origin,
+                                &encryption_key,
+                                &effective_state,
+                                &team_id,
+                                &user_id,
+                                is_admin,
+                                now,
+                            );
                             refresh_app_home(
                                 &db,
                                 &effective_state,
@@ -1748,7 +1831,6 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     let origin = request_origin(req);
     let admin_csv = admin_user_ids_raw(env);
     let admin_restricted = admin_csv.is_some();
-    let is_admin = is_admin_user(admin_csv.as_deref(), &cmd.user_id);
     let prefill = if cmd.text.trim().is_empty() {
         None
     } else {
@@ -1758,11 +1840,13 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         env,
         &origin,
         &encryption_key,
+        Some(&bot_token),
         &app_state,
         &cmd.team_id,
         &cmd.user_id,
         now,
-    );
+    )
+    .await;
     let missing_dm_scopes = !has_dm_alert_scopes(app_state.granted_scopes.as_deref());
 
     if let Some(secret_text) = prefill.filter(|_| !prefs.always_open_modal) {
@@ -1866,6 +1950,8 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                 );
             }
             if is_web_link {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user_id).await;
                 refresh_app_home(
                     &db,
                     &state,
@@ -1932,6 +2018,9 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                     )
                     .await;
                     if should_probe_home && !user_id.is_empty() {
+                        let is_admin =
+                            resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user_id)
+                                .await;
                         refresh_app_home(
                             &db,
                             &state,
@@ -1964,10 +2053,12 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                     env,
                     &origin,
                     &encryption_key,
+                    Some(&bot_token),
                     &cmd.team_id,
                     &cmd.user_id,
                     now,
                 )
+                .await
             } else {
                 None
             };
@@ -2057,16 +2148,24 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             let now = now_unix_secs();
-            let is_admin = is_admin_user(admin_csv.as_deref(), &user.id);
 
             if matches!(
                 view.callback_id.as_str(),
                 API_TOKENS_MODAL_CALLBACK_ID | CREATE_API_TOKEN_MODAL_CALLBACK_ID
             ) {
+                let bot_ctx = resolve_bot_context(env, db_opt.as_ref(), &encryption_key)
+                    .await
+                    .ok();
+                let is_admin = resolve_is_admin_csv(
+                    admin_csv.as_deref(),
+                    bot_ctx.as_ref().map(|(t, _, _)| t.as_str()),
+                    &user.id,
+                )
+                .await;
                 if !is_admin {
                     return Response::from_json(&build_modal_validation_errors(&[(
                         API_TOKEN_NAME_BLOCK_ID,
-                        "Only configured workspace admins can create API tokens.",
+                        "Only workspace admins can create API tokens.",
                     )]));
                 }
                 let raw_name = view
@@ -2104,8 +2203,16 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 let token_hash = hash_api_token(&raw_token);
                 let token_prefix = api_token_prefix(&raw_token);
 
-                if let Err(err) =
-                    insert_api_token(&db, &token_id, &name, &token_hash, &token_prefix, now).await
+                if let Err(err) = insert_api_token(
+                    &db,
+                    &token_id,
+                    &name,
+                    &token_hash,
+                    &token_prefix,
+                    now,
+                    Some(&user.id),
+                )
+                .await
                 {
                     log_error(
                         "api_token_create_db_insert_failed",
@@ -2117,22 +2224,29 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     )]));
                 }
 
+                log_info(
+                    "api_token_created",
+                    json!({
+                        "token_id": token_id,
+                        "token_prefix": token_prefix,
+                        "actor_user_id": user.id,
+                    }),
+                );
+
                 let endpoint = api_secrets_endpoint(&origin);
                 let created_view =
                     build_api_token_created_modal(&token_id, &name, &raw_token, &endpoint);
 
-                if let Ok((bot_token, token_source, state)) =
-                    resolve_bot_context(env, Some(&db), &encryption_key).await
-                {
+                if let Some((bot_token, token_source, state)) = bot_ctx {
                     let doctor_flags =
                         build_home_doctor_flags(env, &state, Some(token_source.as_str()));
-                    let upgrade_notice = build_upgrade_notice_for_user(
-                        env,
+                    let upgrade_notice = build_upgrade_notice_if_admin(
                         &origin,
                         &encryption_key,
                         &state,
                         &team.id,
                         &user.id,
+                        is_admin,
                         now,
                     );
                     let command = slack_command(env);
@@ -2195,11 +2309,13 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 env,
                 &origin,
                 &encryption_key,
+                Some(&bot_token),
                 &app_state,
                 &team.id,
                 &user.id,
                 now,
-            );
+            )
+            .await;
 
             if view.callback_id == PREFERENCES_MODAL_CALLBACK_ID {
                 let meta: PreferencesModalMetadata =
@@ -2288,6 +2404,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             );
                         }
                     }
+                    let is_admin =
+                        resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user_id)
+                            .await;
                     refresh_app_home(
                         &db,
                         &state,
@@ -2471,6 +2590,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     );
                 }
                 if is_web_link {
+                    let is_admin =
+                        resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user_id)
+                            .await;
                     refresh_app_home(
                         &db,
                         &state,
@@ -2677,7 +2799,6 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 _ => {}
             }
 
-            let is_admin = is_admin_user(admin_csv.as_deref(), &user.id);
             let (bot_token, token_source, app_state) =
                 match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
                     Ok(ctx_vals) => ctx_vals,
@@ -2698,11 +2819,13 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 env,
                 &origin,
                 &encryption_key,
+                Some(&bot_token),
                 &app_state,
                 &team.id,
                 &user.id,
                 now,
-            );
+            )
+            .await;
 
             if action.action_id == ACTION_OPEN_PREFERENCES {
                 let Some(trigger_id) = trigger_id.filter(|s| !s.is_empty()) else {
@@ -2722,6 +2845,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     return Response::empty();
                 }
 
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
                 let prefs = match db_opt.as_ref() {
                     Some(db) => match get_user_preferences(db, &user.id).await {
                         Ok(p) => p,
@@ -2750,6 +2875,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             if action.action_id == ACTION_OPEN_API_TOKENS_MODAL {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
                 if !is_admin {
                     return Response::empty();
                 }
@@ -2781,6 +2908,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             if action.action_id == ACTION_OPEN_CREATE_API_TOKEN_MODAL {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
                 if !is_admin {
                     return Response::empty();
                 }
@@ -2799,6 +2928,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             if action.action_id == ACTION_HOME_REVOKE_API_TOKEN {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
                 if !is_admin {
                     return Response::empty();
                 }
@@ -2810,7 +2941,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 let revoked = if !is_valid_api_token_id(&token_id) {
                     false
                 } else {
-                    match revoke_api_token_by_id(&db, &token_id, now).await {
+                    match revoke_api_token_by_id(&db, &token_id, now, Some(&user.id)).await {
                         Ok(updated) => updated,
                         Err(err) => {
                             log_error(
@@ -2821,6 +2952,15 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         }
                     }
                 };
+                if revoked {
+                    log_info(
+                        "api_token_revoked",
+                        json!({
+                            "token_id": token_id,
+                            "actor_user_id": user.id,
+                        }),
+                    );
+                }
                 let banner = if revoked {
                     ":wastebasket: API token revoked."
                 } else {
@@ -2866,6 +3006,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             if action.action_id == ACTION_MODAL_REVOKE_API_TOKEN {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
                 if !is_admin {
                     return Response::empty();
                 }
@@ -2877,7 +3019,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 let revoked = if !is_valid_api_token_id(&token_id) {
                     false
                 } else {
-                    match revoke_api_token_by_id(&db, &token_id, now).await {
+                    match revoke_api_token_by_id(&db, &token_id, now, Some(&user.id)).await {
                         Ok(updated) => updated,
                         Err(err) => {
                             log_error(
@@ -2888,6 +3030,15 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         }
                     }
                 };
+                if revoked {
+                    log_info(
+                        "api_token_revoked",
+                        json!({
+                            "token_id": token_id,
+                            "actor_user_id": user.id,
+                        }),
+                    );
+                }
                 let banner = if revoked {
                     ":wastebasket: API token revoked."
                 } else {
@@ -3024,6 +3175,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         now,
                     )
                     .await;
+                    let is_admin =
+                        resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user_id)
+                            .await;
                     refresh_app_home(
                         &db,
                         &state,
@@ -3048,6 +3202,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
             }
 
             if action.action_id == ACTION_HOME_RUN_DOCTOR {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
                 if !is_admin {
                     return Response::empty();
                 }
@@ -3194,6 +3350,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         now,
                     )
                     .await;
+                    let is_admin =
+                        resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user_id)
+                            .await;
                     refresh_app_home(
                         &db,
                         &state,
