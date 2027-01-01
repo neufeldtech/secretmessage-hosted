@@ -108,6 +108,9 @@ pub struct AppState {
     pub granted_scopes: Option<String>,
     pub home_tab_enabled: Option<bool>,
     pub events_verified_at: Option<i64>,
+    pub latest_release_tag: Option<String>,
+    #[allow(dead_code)]
+    pub latest_release_checked_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +129,10 @@ struct AppStateRow {
     home_tab_enabled: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
     events_verified_at: Option<i64>,
+    #[serde(default)]
+    latest_release_tag: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    latest_release_checked_at: Option<i64>,
 }
 
 fn deserialize_opt_unix_ts<'de, D>(deserializer: D) -> std::result::Result<Option<i64>, D::Error>
@@ -464,7 +471,7 @@ pub async fn list_user_active_web_secrets(
 pub async fn get_app_state(db: &D1Database) -> Result<AppState> {
     let row = db
         .prepare(
-            "SELECT app_id, team_id, bot_token_enc, config_refresh_token_enc, granted_scopes, home_tab_enabled, events_verified_at FROM app_state WHERE id = 1",
+            "SELECT app_id, team_id, bot_token_enc, config_refresh_token_enc, granted_scopes, home_tab_enabled, events_verified_at, latest_release_tag, latest_release_checked_at FROM app_state WHERE id = 1",
         )
         .first::<AppStateRow>(None)
         .await?;
@@ -478,6 +485,8 @@ pub async fn get_app_state(db: &D1Database) -> Result<AppState> {
             granted_scopes: r.granted_scopes,
             home_tab_enabled: r.home_tab_enabled.map(|v| v != 0),
             events_verified_at: r.events_verified_at,
+            latest_release_tag: r.latest_release_tag,
+            latest_release_checked_at: r.latest_release_checked_at,
         },
         None => AppState::default(),
     })
@@ -571,6 +580,19 @@ pub async fn record_manifest_synced(db: &D1Database, now_unix: i64) -> Result<()
         "INSERT INTO app_state (id, manifest_synced_at, home_tab_enabled, updated_at) VALUES (1, ?1, 1, ?1) ON CONFLICT(id) DO UPDATE SET manifest_synced_at = excluded.manifest_synced_at, home_tab_enabled = 1, updated_at = excluded.updated_at",
     )
     .bind(&[JsValue::from_f64(now_unix as f64)])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+pub async fn save_latest_release_tag(db: &D1Database, tag: &str, now_unix: i64) -> Result<()> {
+    db.prepare(
+        "INSERT INTO app_state (id, latest_release_tag, latest_release_checked_at, updated_at) VALUES (1, ?1, ?2, ?2) ON CONFLICT(id) DO UPDATE SET latest_release_tag = excluded.latest_release_tag, latest_release_checked_at = excluded.latest_release_checked_at, updated_at = excluded.updated_at",
+    )
+    .bind(&[
+        JsValue::from_str(tag),
+        JsValue::from_f64(now_unix as f64),
+    ])?
     .run()
     .await?;
     Ok(())

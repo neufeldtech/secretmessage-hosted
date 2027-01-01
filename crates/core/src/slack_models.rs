@@ -18,6 +18,7 @@ pub const ACTION_OPEN_APP_SETTINGS: &str = "open_app_settings";
 pub const ACTION_OPEN_API_TOKENS_MODAL: &str = "open_api_tokens_modal";
 pub const ACTION_OPEN_CREATE_API_TOKEN_MODAL: &str = "open_create_api_token_modal";
 pub const ACTION_OPEN_API_DOCS_MODAL: &str = "open_api_docs_modal";
+pub const ACTION_OPEN_UPGRADE_GUIDE_MODAL: &str = "open_upgrade_guide_modal";
 pub const ACTION_HOME_REVOKE_API_TOKEN: &str = "home_revoke_api_token";
 pub const ACTION_MODAL_REVOKE_API_TOKEN: &str = "modal_revoke_api_token";
 pub const ACTION_HOME_PREF_INLINE_MODE: &str = "home_pref_inline_mode";
@@ -31,6 +32,7 @@ pub const API_TOKENS_MODAL_CALLBACK_ID: &str = "api_tokens_modal";
 pub const CREATE_API_TOKEN_MODAL_CALLBACK_ID: &str = "create_api_token_modal";
 pub const API_TOKEN_CREATED_MODAL_CALLBACK_ID: &str = "api_token_created_modal";
 pub const API_DOCS_MODAL_CALLBACK_ID: &str = "api_docs_modal";
+pub const UPGRADE_GUIDE_MODAL_CALLBACK_ID: &str = "upgrade_guide_modal";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SlackError {

@@ -10,8 +10,9 @@ use crate::db::{
     find_active_api_token, get_app_state, get_user_preferences, get_web_secret_status,
     insert_api_token, insert_secret, list_active_api_tokens, list_user_active_web_secrets, ping_db,
     record_manifest_synced, revoke_api_token_by_id, save_config_refresh_token,
-    save_oauth_bot_token, take_secret_atomic, touch_api_token_last_used, update_app_telemetry,
-    upsert_user_preferences, ActiveApiToken, AppState, NewApiTokenRow, NewSecretRow,
+    save_latest_release_tag, save_oauth_bot_token, take_secret_atomic, touch_api_token_last_used,
+    update_app_telemetry, upsert_user_preferences, ActiveApiToken, AppState, NewApiTokenRow,
+    NewSecretRow,
 };
 use crate::html::{
     render_home_page, render_oauth_result_page, render_setup_page, render_upgrade_page,
@@ -38,18 +39,18 @@ use secretmessage_core::{
     build_error_ephemeral, build_modal_validation_errors, build_modal_view_update_response,
     build_oauth_authorize_url, build_preferences_modal, build_revealed_secret_ephemeral,
     build_revoked_ephemeral, build_secret_envelope, build_token_reconnect_ephemeral,
-    build_web_link_ephemeral, build_web_opened_notification, check_admin_allowlist,
-    classify_slack_bot_icon_url, decrypt_token_v1, decrypt_v1, default_expiry,
-    derive_upgrade_csrf_token, encode_api_token, encode_api_token_id, encode_secret_id,
-    encrypt_token_v1, encrypt_v1, evaluate_upgrade, expiry_preset_secs, extract_bearer_token,
-    extract_cookie, extract_interaction_payload, format_api_token_scope_summary,
-    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_delivery_target_permitted,
-    is_newer_version, is_same_origin_post, is_valid_api_token_id, is_valid_id_hash,
-    is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after, normalize_allowed_modes,
-    normalize_allowed_targets, normalize_expiry_preset, normalize_scopes_csv,
-    parse_api_token_expiry_days, parse_form_param, parse_scopes_csv, parse_slack_event,
-    parse_slash_command, render_slack_manifest_json, sign_oauth_state, sign_upgrade_handoff_token,
-    sign_upgrade_token, slack_app_general_url, validate_api_token_name,
+    build_upgrade_guide_modal, build_web_link_ephemeral, build_web_opened_notification,
+    check_admin_allowlist, classify_slack_bot_icon_url, decrypt_token_v1, decrypt_v1,
+    default_expiry, derive_upgrade_csrf_token, encode_api_token, encode_api_token_id,
+    encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade, expiry_preset_secs,
+    extract_bearer_token, extract_cookie, extract_interaction_payload,
+    format_api_token_scope_summary, has_dm_alert_scopes, hash_api_token, hash_secret_id,
+    is_delivery_target_permitted, is_newer_version, is_same_origin_post, is_valid_api_token_id,
+    is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after,
+    normalize_allowed_modes, normalize_allowed_targets, normalize_expiry_preset,
+    normalize_scopes_csv, parse_api_token_expiry_days, parse_form_param, parse_scopes_csv,
+    parse_slack_event, parse_slash_command, render_slack_manifest_json, sign_oauth_state,
+    sign_upgrade_handoff_token, sign_upgrade_token, slack_app_general_url, validate_api_token_name,
     validate_create_secret_request, validate_expiry_timestamp, validate_label,
     validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_csrf_token,
     verify_upgrade_handoff_token, verify_upgrade_token, AppHomeApiTokens, AppHomeDoctorSummary,
@@ -61,9 +62,9 @@ use secretmessage_core::{
     ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
     ACTION_OPEN_API_DOCS_MODAL, ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_APP_SETTINGS,
     ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_LOGO_DOWNLOAD, ACTION_OPEN_PREFERENCES,
-    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_EXPIRY_30D,
-    API_TOKEN_EXPIRY_365D, API_TOKEN_EXPIRY_90D, API_TOKEN_EXPIRY_ACTION_ID,
+    ACTION_OPEN_UPGRADE_GUIDE_MODAL, ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET,
+    ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
+    API_TOKEN_EXPIRY_30D, API_TOKEN_EXPIRY_365D, API_TOKEN_EXPIRY_90D, API_TOKEN_EXPIRY_ACTION_ID,
     API_TOKEN_EXPIRY_BLOCK_ID, API_TOKEN_ID_RANDOM_LEN, API_TOKEN_MODES_ACTION_ID,
     API_TOKEN_MODES_ALL, API_TOKEN_MODES_BLOCK_ID, API_TOKEN_NAME_ACTION_ID,
     API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN, API_TOKEN_TARGETS_ACTION_ID,
@@ -924,6 +925,11 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
             }
         }
         latest_release = fetch_latest_github_release_tag(APP_VERSION).await;
+        if let (Some(tag), Some(db)) = (latest_release.as_ref(), db_opt.as_ref()) {
+            let _ = save_latest_release_tag(db, tag, now).await;
+        }
+    } else if admin_session {
+        latest_release = state.latest_release_tag.clone();
     }
 
     let has_d1_token = resolved_token
@@ -1253,6 +1259,24 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
     } else {
         None
     };
+    let mut latest_release = if admin_session {
+        state.latest_release_tag.clone()
+    } else {
+        None
+    };
+    if admin_session && (force_refresh || latest_release.is_none()) {
+        if let Some(tag) = fetch_latest_github_release_tag(APP_VERSION).await {
+            if let Some(db) = db_opt.as_ref() {
+                let _ = save_latest_release_tag(db, &tag, now).await;
+            }
+            latest_release = Some(tag);
+        }
+    }
+    let update_available = latest_release
+        .as_deref()
+        .map(|latest| is_newer_version(APP_VERSION, latest))
+        .unwrap_or(false);
+
     let model = UpgradePageModel {
         origin: &display_origin,
         command: &command,
@@ -1279,6 +1303,8 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
         csrf_token: csrf_token.as_deref(),
         synced_ok,
         err_code: err_code.as_deref(),
+        latest_release: latest_release.as_deref(),
+        update_available,
     };
     no_store_html_page(
         render_upgrade_page(&model, &nonce),
@@ -2041,8 +2067,8 @@ async fn refresh_app_home(
         } else {
             0
         };
-        let update_available = opts
-            .latest_release
+        let effective_latest_release = opts.latest_release.or(state.latest_release_tag.as_deref());
+        let update_available = effective_latest_release
             .map(|latest| is_newer_version(APP_VERSION, latest))
             .unwrap_or(false);
         Some(AppHomeDoctorSummary {
@@ -2057,7 +2083,7 @@ async fn refresh_app_home(
             oauth_configured: opts.doctor_flags.oauth_configured,
             manifest_sync_configured: opts.doctor_flags.manifest_sync_configured,
             live_auth_ok: opts.live_auth_ok,
-            latest_release: opts.latest_release.map(ToOwned::to_owned),
+            latest_release: effective_latest_release.map(ToOwned::to_owned),
             update_available,
             custom_icon_set: opts.custom_icon_set,
             logo_download_url: format!("{}/logo.png?download=1", opts.origin.trim_end_matches('/')),
@@ -3581,6 +3607,32 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 return Response::empty();
             }
 
+            if action.action_id == ACTION_OPEN_UPGRADE_GUIDE_MODAL {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
+                if !is_admin {
+                    return Response::empty();
+                }
+                let Some(trigger_id) = trigger_id.filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
+                let latest_tag = action
+                    .value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| app_state.latest_release_tag.clone());
+                let modal = build_upgrade_guide_modal(APP_VERSION, latest_tag.as_deref());
+                if let Err(err) = open_modal(&bot_token, &trigger_id, &modal).await {
+                    log_error(
+                        "open_upgrade_guide_modal_failed",
+                        json!({ "error": err.to_string() }),
+                    );
+                }
+                return Response::empty();
+            }
+
             if action.action_id == ACTION_HOME_REVOKE_API_TOKEN {
                 let is_admin =
                     resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
@@ -3948,6 +4000,9 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         }
                     };
                     let latest_release = fetch_latest_github_release_tag(APP_VERSION).await;
+                    if let Some(ref tag) = latest_release {
+                        let _ = save_latest_release_tag(&db, tag, now).await;
+                    }
                     let update_available = latest_release
                         .as_deref()
                         .map(|latest| is_newer_version(APP_VERSION, latest))

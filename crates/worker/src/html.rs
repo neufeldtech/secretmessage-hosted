@@ -1,8 +1,8 @@
 use crate::config::ConfigStatus;
 use secretmessage_core::{
-    build_manifest_deep_link, render_slack_manifest_yaml, slack_app_manifest_url,
-    slack_app_oauth_url, slack_app_redirect_url, UpgradeEvaluation, PROJECT_SITE_URL,
-    REQUIRED_BOT_SCOPES,
+    build_manifest_deep_link, parse_semver, render_slack_manifest_yaml, slack_app_manifest_url,
+    slack_app_oauth_url, slack_app_redirect_url, UpgradeEvaluation, PROJECT_REPO_URL,
+    PROJECT_SITE_URL, REQUIRED_BOT_SCOPES,
 };
 
 pub struct HomePageModel<'a> {
@@ -46,6 +46,27 @@ pub struct UpgradePageModel<'a> {
     pub csrf_token: Option<&'a str>,
     pub synced_ok: bool,
     pub err_code: Option<&'a str>,
+    pub latest_release: Option<&'a str>,
+    pub update_available: bool,
+}
+
+fn validated_release_tag_url(tag: &str) -> Option<String> {
+    let trimmed = tag.trim();
+    parse_semver(trimmed)?;
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+    {
+        return None;
+    }
+    let normalized = if trimmed.starts_with('v') {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix('V') {
+        format!("v{rest}")
+    } else {
+        format!("v{trimmed}")
+    };
+    Some(format!("{PROJECT_REPO_URL}/releases/tag/{normalized}"))
 }
 
 fn escape_html(input: &str) -> String {
@@ -278,8 +299,17 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         let release_line = match model.latest_release {
             Some(latest) if model.update_available => {
                 let esc_latest = escape_html(latest);
+                let link_html = match validated_release_tag_url(latest) {
+                    Some(url) => {
+                        let esc_url = escape_html(&url);
+                        format!(
+                            r#"<a href="{esc_url}" target="_blank" rel="noopener noreferrer">View release</a> · "#
+                        )
+                    }
+                    None => String::new(),
+                };
                 format!(
-                    r#"<li class="warn"><strong>Latest release:</strong> Update available: <code>{esc_latest}</code> (running <code>v{esc_ver}</code>) — <a href="https://github.com/neufeldtech/secretmessage-hosted/releases/tag/{esc_latest}" target="_blank" rel="noopener noreferrer">View release</a></li>"#
+                    r#"<li class="warn"><strong>Latest release:</strong> Update available: <code>{esc_latest}</code> (running <code>v{esc_ver}</code>) — {link_html}<a href="/upgrade">How to upgrade</a></li>"#
                 )
             }
             Some(latest) => {
@@ -297,8 +327,31 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
             r#"<p style="margin:0.85rem 0 0.25rem;"><strong>Live Checks</strong></p><ul>{auth_line}{release_line}</ul>"#
         )
     } else {
-        r#"<p class="muted" style="font-size:0.88rem;margin:0.85rem 0 0;">Click <strong>Run Doctor Check</strong> to test Slack <code>auth.test</code> and check GitHub for newer releases on demand.</p>"#
-            .to_string()
+        let cached_update = if model.admin_session && model.update_available {
+            match model.latest_release {
+                Some(latest) => {
+                    let esc_latest = escape_html(latest);
+                    let notes_link = match validated_release_tag_url(latest) {
+                        Some(url) => {
+                            let esc_url = escape_html(&url);
+                            format!(
+                                r#"<a href="{esc_url}" target="_blank" rel="noopener noreferrer">Release notes</a> · "#
+                            )
+                        }
+                        None => String::new(),
+                    };
+                    format!(
+                        r#"<p class="warn" style="font-size:0.9rem;margin:0.85rem 0 0;"><strong>Worker update available:</strong> <code>{esc_latest}</code> (running <code>v{esc_ver}</code>) — {notes_link}<a href="/upgrade">How to upgrade</a></p>"#
+                    )
+                }
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        format!(
+            r#"{cached_update}<p class="muted" style="font-size:0.88rem;margin:0.85rem 0 0;">Click <strong>Run Doctor Check</strong> to test Slack <code>auth.test</code> and check GitHub for newer releases on demand.</p>"#
+        )
     };
 
     let admin_primary_ctas = if setup_ok {
@@ -793,10 +846,50 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
         r#"<span class="badge warn">Token disconnected</span>"#
     } else if model.evaluation.needs_upgrade() {
         r#"<span class="badge warn">Update needed</span>"#
+    } else if model.update_available {
+        r#"<span class="badge warn">Worker update available</span>"#
     } else if model.evaluation.scopes_known {
         r#"<span class="badge ok">Up to date</span>"#
     } else {
         r#"<span class="badge warn">Checking scopes</span>"#
+    };
+
+    let worker_update_card = if model.admin_session && model.update_available {
+        let esc_latest = escape_html(model.latest_release.unwrap_or("latest"));
+        let notes_html = match model.latest_release.and_then(validated_release_tag_url) {
+            Some(url) => {
+                let esc_url = escape_html(&url);
+                format!(
+                    r#" (<a href="{esc_url}" target="_blank" rel="noopener noreferrer">release notes</a>)"#
+                )
+            }
+            None => String::new(),
+        };
+        let target_label = if model.latest_release.is_some() {
+            esc_latest.clone()
+        } else {
+            "the latest release".to_string()
+        };
+        format!(
+            r#"<div class="card" style="border-color:var(--warn);">
+      <h2>Worker Software Update Available</h2>
+      <p>Running <code>v{esc_ver}</code> → <strong><code>{esc_latest}</code></strong>{notes_html}. Updates take ~15 seconds with zero downtime — your Worker secrets, D1 data, API tokens, and Slack config stay untouched.</p>
+      <p style="margin:0.75rem 0 0.25rem;"><strong>Option 1 — AI Agent (easiest)</strong></p>
+      <pre><code id="upgrade-agent-prompt">Follow skills/upgrade-secretmessage/SKILL.md to upgrade my secretmessage-hosted Worker to {target_label} and verify with scripts/doctor.sh.</code></pre>
+      <div class="actions">
+        <button class="btn" type="button" data-copy-target="upgrade-agent-prompt">Copy Agent Prompt</button>
+      </div>
+      <p style="margin:0.9rem 0 0.25rem;"><strong>Option 2 — Prebuilt CLI (~15s, no Rust needed)</strong></p>
+      <pre><code id="upgrade-cli-cmd">./scripts/deploy-prebuilt.sh</code></pre>
+      <div class="actions">
+        <button class="btn-secondary" type="button" data-copy-target="upgrade-cli-cmd">Copy CLI Command</button>
+      </div>
+      <p class="muted" style="font-size:0.88rem;margin:0.5rem 0 0;">Using a named config for a second workspace? Pass <code>-c wrangler.local.&lt;slug&gt;.jsonc</code>. Using a GitHub fork? Click <strong>Sync fork</strong> or run <strong>Actions → Deploy Fork</strong> in <code>prebuilt</code> mode (~15s).</p>
+      <p class="muted" style="font-size:0.85rem;margin:0.65rem 0 0;">Stay notified: GitHub <strong>Watch → Custom → Releases</strong>, or in Slack run <code>/feed subscribe https://github.com/neufeldtech/secretmessage-hosted/releases.atom</code>.</p>
+    </div>"#
+        )
+    } else {
+        String::new()
     };
 
     let mut banner_html = String::new();
@@ -1037,6 +1130,7 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
       {status_details_html}
     </div>
 
+    {worker_update_card}
     {step1_card}
     {step2_card}
   </main>
@@ -1076,15 +1170,10 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
         }}, 0);
       }});
     }}
-    const btn = document.getElementById("copy-manifest-btn");
-    const yamlEl = document.getElementById("manifest-yaml");
-    const statusEl = document.getElementById("copy-manifest-status");
-    if (!btn || !yamlEl) return;
-    btn.addEventListener("click", async () => {{
-      const text = yamlEl.textContent || "";
+    const copyText = async (text) => {{
       try {{
         await navigator.clipboard.writeText(text);
-        if (statusEl) statusEl.textContent = "Copied!";
+        return true;
       }} catch (_e) {{
         const ta = document.createElement("textarea");
         ta.value = text;
@@ -1092,13 +1181,32 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        try {{
-          document.execCommand("copy");
-          if (statusEl) statusEl.textContent = "Copied!";
-        }} catch (_err) {{
-          if (statusEl) statusEl.textContent = "Expand YAML and copy manually.";
-        }}
+        let ok = false;
+        try {{ ok = document.execCommand("copy"); }} catch (_err) {{ ok = false; }}
         document.body.removeChild(ta);
+        return ok;
+      }}
+    }};
+    for (const copyBtn of document.querySelectorAll("button[data-copy-target]")) {{
+      copyBtn.addEventListener("click", async () => {{
+        const id = copyBtn.getAttribute("data-copy-target");
+        const target = id ? document.getElementById(id) : null;
+        if (!target) return;
+        const ok = await copyText(target.textContent || "");
+        const prev = copyBtn.dataset.prevLabel || copyBtn.textContent || "";
+        copyBtn.dataset.prevLabel = prev;
+        copyBtn.textContent = ok ? "Copied!" : "Copy manually";
+        setTimeout(() => {{ copyBtn.textContent = prev; }}, 1800);
+      }});
+    }}
+    const btn = document.getElementById("copy-manifest-btn");
+    const yamlEl = document.getElementById("manifest-yaml");
+    const statusEl = document.getElementById("copy-manifest-status");
+    if (!btn || !yamlEl) return;
+    btn.addEventListener("click", async () => {{
+      const ok = await copyText(yamlEl.textContent || "");
+      if (statusEl) {{
+        statusEl.textContent = ok ? "Copied!" : "Expand YAML and copy manually.";
       }}
     }});
   }})();

@@ -10,9 +10,11 @@ use crate::slack_models::{
     ACTION_HOME_REVOKE_API_TOKEN, ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR,
     ACTION_MODAL_REVOKE_API_TOKEN, ACTION_OPEN_API_DOCS_MODAL, ACTION_OPEN_API_TOKENS_MODAL,
     ACTION_OPEN_APP_SETTINGS, ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_LOGO_DOWNLOAD,
-    ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
-    API_DOCS_MODAL_CALLBACK_ID, API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
+    ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_GUIDE_MODAL, ACTION_OPEN_UPGRADE_URL,
+    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_DOCS_MODAL_CALLBACK_ID,
+    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
     CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
+    UPGRADE_GUIDE_MODAL_CALLBACK_ID,
 };
 use crate::upgrade::parse_semver;
 use crate::{PROJECT_REPO_URL, PROJECT_SITE_URL};
@@ -1041,6 +1043,82 @@ fn github_release_tag_url(tag: &str) -> Option<String> {
     Some(format!("{PROJECT_REPO_URL}/releases/tag/{normalized}"))
 }
 
+/// Builds the read-only modal guiding admins through upgrading the Worker software.
+pub fn build_upgrade_guide_modal(current_version: &str, latest_release: Option<&str>) -> Value {
+    let version_text = match latest_release.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(latest) => {
+            let escaped = escape_slack_mrkdwn_code(latest);
+            if let Some(url) = github_release_tag_url(latest) {
+                format!(
+                    "*Worker update available:* `v{current_version}` → `{escaped}` (<{url}|release notes>)"
+                )
+            } else {
+                format!("*Worker update available:* `v{current_version}` → `{escaped}`")
+            }
+        }
+        None => format!("*Running:* `v{current_version}`"),
+    };
+
+    json!({
+        "type": "modal",
+        "callback_id": UPGRADE_GUIDE_MODAL_CALLBACK_ID,
+        "title": {
+            "type": "plain_text",
+            "text": "How to Upgrade"
+        },
+        "close": {
+            "type": "plain_text",
+            "text": "Close"
+        },
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": format!("{version_text}\nUpdates take ~15 seconds with zero downtime — existing Worker secrets, D1 data, API tokens, and your Slack app stay untouched.")
+                }
+            },
+            { "type": "divider" },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Option 1 — AI Agent (easiest)*\n```Follow skills/upgrade-secretmessage/SKILL.md to upgrade my secretmessage-hosted Worker to the latest release and verify with scripts/doctor.sh.```"
+                }
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Option 2 — Prebuilt CLI (~15s, no Rust needed)*\n```./scripts/deploy-prebuilt.sh```\nUsing a named config for a second workspace? Pass `-c wrangler.local.<slug>.jsonc`."
+                }
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Option 3 — GitHub Fork*\nOpen your fork on GitHub and click *Sync fork → Update branch*, or run *Actions → Deploy Fork* in *prebuilt* mode (~15s)."
+                }
+            },
+            { "type": "divider" },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Stay notified (zero noise)*\n• GitHub: *Watch → Custom → Releases* on the repo.\n• Slack RSS app: `/feed subscribe https://github.com/neufeldtech/secretmessage-hosted/releases.atom`"
+                }
+            },
+            {
+                "type": "context",
+                "elements": [{
+                    "type": "mrkdwn",
+                    "text": format!("<{PROJECT_REPO_URL}/releases|All releases> · <{PROJECT_SITE_URL}|secretmessage.xyz>")
+                }]
+            }
+        ]
+    })
+}
+
 /// Builds the Slack App Home tab view showing live user defaults, active external links,
 /// and (for admins) external REST API token management and Doctor health controls.
 #[allow(clippy::too_many_arguments)]
@@ -1368,34 +1446,49 @@ pub fn build_app_home_view(
                 "value": "doctor"
             }
         }));
+        let mut doctor_actions: Vec<Value> = Vec::new();
+        if doc.update_available {
+            doctor_actions.push(json!({
+                "type": "button",
+                "style": "primary",
+                "action_id": ACTION_OPEN_UPGRADE_GUIDE_MODAL,
+                "text": {
+                    "type": "plain_text",
+                    "text": ":arrow_up: How to Upgrade",
+                    "emoji": true
+                },
+                "value": doc.latest_release.as_deref().unwrap_or("")
+            }));
+        }
         if doc.custom_icon_set != Some(true)
             && !doc.logo_download_url.is_empty()
             && !doc.display_settings_url.is_empty()
         {
+            doctor_actions.push(json!({
+                "type": "button",
+                "action_id": ACTION_OPEN_LOGO_DOWNLOAD,
+                "text": {
+                    "type": "plain_text",
+                    "text": "Download Logo PNG",
+                    "emoji": true
+                },
+                "url": doc.logo_download_url
+            }));
+            doctor_actions.push(json!({
+                "type": "button",
+                "action_id": ACTION_OPEN_APP_SETTINGS,
+                "text": {
+                    "type": "plain_text",
+                    "text": "Open Display Settings",
+                    "emoji": true
+                },
+                "url": doc.display_settings_url
+            }));
+        }
+        if !doctor_actions.is_empty() {
             blocks.push(json!({
                 "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "action_id": ACTION_OPEN_LOGO_DOWNLOAD,
-                        "text": {
-                            "type": "plain_text",
-                            "text": "Download Logo PNG",
-                            "emoji": true
-                        },
-                        "url": doc.logo_download_url
-                    },
-                    {
-                        "type": "button",
-                        "action_id": ACTION_OPEN_APP_SETTINGS,
-                        "text": {
-                            "type": "plain_text",
-                            "text": "Open Display Settings",
-                            "emoji": true
-                        },
-                        "url": doc.display_settings_url
-                    }
-                ]
+                "elements": doctor_actions
             }));
         }
     }
@@ -2258,6 +2351,7 @@ mod tests {
         assert!(admin_serialized.contains("available"));
         assert!(admin_serialized
             .contains("https://github.com/neufeldtech/secretmessage-hosted/releases/tag/v0.4.0"));
+        assert!(admin_serialized.contains(ACTION_OPEN_UPGRADE_GUIDE_MODAL));
         assert!(admin_serialized.contains("Secret Message `v0.3.2`"));
         assert!(admin_serialized.contains("auth.test` OK"));
         assert!(admin_serialized.contains("Event Subscriptions → Retry → Save"));
@@ -2289,6 +2383,7 @@ mod tests {
         assert!(custom_serialized.contains(":white_check_mark: up to date"));
         assert!(custom_serialized
             .contains("https://github.com/neufeldtech/secretmessage-hosted/releases/tag/v0.3.2"));
+        assert!(!custom_serialized.contains(ACTION_OPEN_UPGRADE_GUIDE_MODAL));
         assert!(!custom_serialized.contains(ACTION_OPEN_LOGO_DOWNLOAD));
         assert!(!custom_serialized.contains(ACTION_OPEN_APP_SETTINGS));
     }
@@ -2492,6 +2587,43 @@ mod tests {
             assert!(
                 serialized.contains(needle),
                 "expected API docs modal to contain {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_guide_modal_enforces_slack_constraints() {
+        let modal = build_upgrade_guide_modal("0.3.11", Some("v0.3.12"));
+        assert_eq!(modal["callback_id"], UPGRADE_GUIDE_MODAL_CALLBACK_ID);
+        assert!(modal["title"]["text"].as_str().unwrap().chars().count() <= 24);
+        assert!(modal.get("submit").is_none());
+        assert_eq!(modal["close"]["text"], "Close");
+        let blocks = modal["blocks"].as_array().unwrap();
+        assert!(blocks.len() <= 100);
+        for block in blocks {
+            assert_ne!(block["type"], "input");
+            if block["type"] == "section" {
+                let text = block["text"]["text"].as_str().unwrap();
+                assert!(
+                    text.chars().count() <= 3_000,
+                    "section exceeds 3,000 chars: {}",
+                    text.chars().count()
+                );
+            }
+        }
+        let serialized = serde_json::to_string(&modal).unwrap();
+        for needle in [
+            "v0.3.11",
+            "v0.3.12",
+            "https://github.com/neufeldtech/secretmessage-hosted/releases/tag/v0.3.12",
+            "skills/upgrade-secretmessage/SKILL.md",
+            "./scripts/deploy-prebuilt.sh",
+            "releases.atom",
+            PROJECT_SITE_URL,
+        ] {
+            assert!(
+                serialized.contains(needle),
+                "expected upgrade guide modal to contain {needle}"
             );
         }
     }

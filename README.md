@@ -227,12 +227,21 @@ curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
 
 ## Updating Later
 
+Updates take **~15 seconds with zero downtime** — existing Worker secrets, D1 data, user preferences, API tokens, and your Slack app stay untouched. You only need to open `/upgrade` if a release adds new Slack permissions.
+
 | Install method | How to update |
 | --- | --- |
-| **Prebuilt WASM** | Run `./scripts/deploy-prebuilt.sh` (or `--version vX.Y.Z`) — verifies SHA-256 + GitHub Artifact Attestation (when `gh` is installed; `SKIP_ATTESTATION=1` to bypass) and syncs `migrations/` |
-| **GitHub Fork** | Click **Sync fork** on GitHub (auto-deploys if configured) |
+| **AI Agent (easiest)** | Tell your agent: *"Follow `skills/upgrade-secretmessage/SKILL.md` to upgrade my secretmessage-hosted Worker and verify with `scripts/doctor.sh`."* |
+| **Prebuilt WASM (~15s)** | Run `./scripts/deploy-prebuilt.sh` (or `--version vX.Y.Z`, `-c wrangler.local.<slug>.jsonc`) — verifies SHA-256 + GitHub Artifact Attestation (when `gh` is installed; `SKIP_ATTESTATION=1` to bypass) and syncs `migrations/` |
+| **GitHub Fork** | Click **Sync fork** on GitHub, or run **Actions → Deploy Fork** with `deploy_mode: prebuilt` (or set repo variable `DEPLOY_MODE=prebuilt`) for ~15s deploys |
 
 Switching between prebuilt releases and custom source builds at any time keeps the same Worker, D1 database, secrets, and Slack app.
+
+### Stay notified about new releases
+
+- **Built-in App Home notice:** The daily cron checks GitHub Releases once a day and shows an update notice + **⬆️ How to Upgrade** guide to workspace admins on **App Home** and `/upgrade`.
+- **Slack RSS feed:** Subscribe any ops channel with `/feed subscribe https://github.com/neufeldtech/secretmessage-hosted/releases.atom`
+- **GitHub Watch:** Click **Watch → Custom → Releases** on this repository for release-only emails.
 
 ---
 

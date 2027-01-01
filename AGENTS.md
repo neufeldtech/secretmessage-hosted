@@ -5,10 +5,10 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0008_api_token_scoping.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens, with audit columns `created_by_user_id`/`revoked_by_user_id` plus optional `expires_at`, `allowed_modes`, and `allowed_targets`). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`), with automatic fallback to static Wrangler secrets on disconnect/rotation error.
+- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0009_release_check_cache.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens, with audit columns `created_by_user_id`/`revoked_by_user_id` plus optional `expires_at`, `allowed_modes`, and `allowed_targets`). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`), with automatic fallback to static Wrangler secrets on disconnect/rotation error.
 - **Rate Limiting:** Native Cloudflare Workers Rate Limiting bindings (`ratelimits` in `wrangler*.jsonc`: `PUBLIC_RATE_LIMITER` 30/60s for `/api/s/*`, `/upgrade/*`, `/oauth/*`, `/?check=1`, and unauthenticated `/api/v1/*`; `API_RATE_LIMITER` 60/60s per IP and per `token_id` on `/api/v1/*`).
 - **Tenancy & Auth:** **Single-workspace** (1 Worker deployment → 1 Slack workspace), pinned via `ALLOWED_TEAM_ID` and write-once `app_state.team_id`/`app_id`. Admin actions require explicit `ADMIN_USER_IDS` membership or Slack workspace admin/owner status via `users.info` (fail-closed if `users:read` is absent or lookup fails). Optional `PUBLIC_ORIGIN`, `ADMIN_SIGNING_KEY`, and `APP_ENCRYPTION_KEY_PREV` harden origin generation, signing key separation, and key rotation.
-- **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
+- **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1 and caches the latest upstream GitHub Release tag in `app_state` for passive admin update notices.
 - **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256 (zeroized derived keys, `subtle` constant-time comparisons). The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
 - **Endpoints:**
   - `GET /` — Minimal readiness status page (`/?check=1` live Doctor checks, workspace hardening flags, and GitHub release checks require an admin session).
@@ -133,6 +133,7 @@ openssl rand -base64 32 | ./node_modules/.bin/wrangler secret put APP_ENCRYPTION
 Pass `-c wrangler.local.acme.jsonc` to `wrangler secret put`, `./scripts/api-token.sh`, and `./scripts/reset-app-tokens.sh`. (`ratelimits` `namespace_id` values `1001`/`1002` are account-scoped in Cloudflare; override them per config if you want separate IP rate-limit buckets.)
 
 ### Updating a Prebuilt Install
+See [skills/upgrade-secretmessage/SKILL.md](./skills/upgrade-secretmessage/SKILL.md) for the end-user upgrade skill, or run:
 ```bash
 ./scripts/deploy-prebuilt.sh
 # Or pin a release tag:
@@ -142,7 +143,7 @@ Existing Worker secrets are untouched; only new D1 migrations are applied.
 
 ### Updating a GitHub Fork
 1. Click **Sync fork** on GitHub (or `git fetch upstream && git merge upstream/main && git push`).
-2. If the fork configured `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` GitHub secrets (and optional `D1_DATABASE_ID` / `WORKER_NAME` repo variables), `.github/workflows/deploy.yml` automatically builds (with Cargo cache), migrates D1, and deploys.
+2. If the fork configured `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` GitHub secrets (and optional `D1_DATABASE_ID` / `WORKER_NAME` repo variables), `.github/workflows/deploy.yml` migrates D1 and deploys — building from source by default on push, or deploying the ~15s verified prebuilt release tarball when `DEPLOY_MODE=prebuilt` or via **Actions → Deploy Fork → `prebuilt`**.
 
 ### Updating a Standalone Clone
 ```bash
