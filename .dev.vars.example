@@ -13,3 +13,14 @@ APP_ENCRYPTION_KEY=replace-with-random-base64-key
 # Optional overrides (usually set in wrangler.jsonc vars instead of secrets)
 # SLACK_COMMAND=/secret
 # ALLOWED_TEAM_ID=T01234567
+# ADMIN_USER_IDS=U01234567
+# PUBLIC_ORIGIN=https://your-worker.workers.dev
+
+# Optional hardening / rotation secrets
+# ADMIN_SIGNING_KEY=separate-random-key-for-admin-cookies
+# APP_ENCRYPTION_KEY_PREV=previous-encryption-key-during-rotation
+
+# Optional phone-only upgrades (OAuth reinstall + Manifest Auto-Sync)
+# SLACK_CLIENT_ID=1234567890.1234567890
+# SLACK_CLIENT_SECRET=replace-with-slack-client-secret
+# SLACK_CONFIG_REFRESH_TOKEN=xoxe-1-replace-with-refresh-token

@@ -112,6 +112,11 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
     };
 
     if !model.admin_session {
+        let setup_cta = if setup_ok {
+            r#"<a class="btn-secondary" href="/setup">Setup Guide</a>"#
+        } else {
+            r#"<a class="btn" href="/setup">Start Setup Guide &rarr;</a>"#
+        };
         let config_line = if model.status.configured {
             r#"<li class="ok"><strong>Configuration:</strong> Configured</li>"#
         } else {
@@ -143,7 +148,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
       <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Settings</strong> or the App Home tab).</p>
       <p style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;">
-        <a class="btn-secondary" href="/setup">Setup Guide</a>
+        {setup_cta}
         <a class="btn-secondary" href="/upgrade">App Upgrade Status</a>
         <a href="/health">Health JSON</a>
       </p>
@@ -294,6 +299,12 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
             .to_string()
     };
 
+    let admin_primary_ctas = if setup_ok {
+        r#"<a class="btn" href="/?check=1">Run Doctor Check</a> <a class="btn-secondary" href="/setup">Setup Guide</a>"#
+    } else {
+        r#"<a class="btn" href="/setup">Start Setup Guide &rarr;</a> <a class="btn-secondary" href="/?check=1">Run Doctor Check</a>"#
+    };
+
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -315,8 +326,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
       <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
       <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Settings</strong> or the App Home tab).</p>
       <p style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;">
-        <a class="btn" href="/?check=1">Run Doctor Check</a>
-        <a class="btn-secondary" href="/setup">Setup Guide</a>
+        {admin_primary_ctas}
         <a class="btn-secondary" href="/upgrade">App Upgrade Status</a>
         <a href="/health">Health JSON</a>
       </p>
@@ -348,6 +358,8 @@ pub fn render_setup_page(
     command: &str,
     status: &ConfigStatus,
     d1_ok: bool,
+    events_verified: bool,
+    script_nonce: &str,
     version: &str,
 ) -> String {
     let origin = base_url.trim_end_matches('/');
@@ -358,7 +370,24 @@ pub fn render_setup_page(
     let esc_link = escape_html(&deep_link);
     let esc_origin = escape_html(origin);
     let esc_cmd = escape_html(command);
+    let esc_nonce = escape_html(script_nonce);
     let esc_ver = escape_html(version);
+
+    let overall_badge = if d1_ok && status.configured && events_verified {
+        r#"<span class="badge ok">Setup complete</span>"#
+    } else {
+        r#"<span class="badge warn">4 quick steps</span>"#
+    };
+    let step2_badge = if status.configured {
+        r#" <span class="badge ok">Done</span>"#
+    } else {
+        ""
+    };
+    let step3_badge = if events_verified {
+        r#" <span class="badge ok">Done</span>"#
+    } else {
+        ""
+    };
 
     let d1_line = if d1_ok {
         r#"<li class="ok"><strong>D1 Database (DB):</strong> Connected</li>"#
@@ -384,6 +413,14 @@ pub fn render_setup_page(
         }
     }
 
+    let events_line = if events_verified {
+        r#"<li class="ok"><strong>Event Subscriptions (<code>/events</code>):</strong> Verified</li>"#
+    } else if status.configured {
+        r#"<li class="warn"><strong>Event Subscriptions (<code>/events</code>):</strong> Not yet verified &mdash; complete Step 3 below</li>"#
+    } else {
+        r#"<li class="muted"><strong>Event Subscriptions (<code>/events</code>):</strong> Waiting for Slack secrets (Step 2)</li>"#
+    };
+
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -393,20 +430,32 @@ pub fn render_setup_page(
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="alternate icon" type="image/png" href="/logo.png">
   <title>Secret Message Setup</title>
-  <style>{STYLES}</style>
+  <style>
+    {STYLES}
+    button.btn-secondary {{ cursor: pointer; font: inherit; font-weight: 600; }}
+    .actions {{ display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 0.6rem; }}
+    .copy-row {{ display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-top: 0.5rem; }}
+    details.opt {{ margin-top: 0.85rem; padding-top: 0.65rem; border-top: 1px solid var(--border); }}
+    details.opt summary {{ cursor: pointer; font-weight: 600; }}
+  </style>
 </head>
 <body>
   <main>
     <div class="card">
       <div class="brand">
         <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
-        <h1>Secret Message Setup</h1>
+        <h1>Secret Message Setup {overall_badge}</h1>
       </div>
       <p class="muted">Single-workspace Cloudflare Workers install (v{esc_ver}). This page is read-only and never accepts secrets over HTTP.</p>
       <ul>
         {d1_line}
         {secret_lines}
+        {events_line}
       </ul>
+      <div class="actions">
+        <a class="btn-secondary" href="/setup">Refresh status</a>
+        <a href="/">Back to status</a>
+      </div>
     </div>
 
     <div class="card">
@@ -418,40 +467,59 @@ pub fn render_setup_page(
         <a class="btn-secondary" href="/logo.png?download=1" download="secretmessage-icon.png">Download Slack App Icon (PNG)</a>
         <span class="muted" style="font-size:0.85rem;">Slack manifests can't set an icon URL automatically — upload this PNG under <strong>Basic Information → Display Information → App Icon &amp; Preview</strong> (background color <code>#5E3EA8</code> is already set).</span>
       </div>
-      <details>
+      <details style="margin-top:0.85rem;">
         <summary>Show raw manifest YAML</summary>
-        <pre><code>{esc_yaml}</code></pre>
+        <div class="copy-row">
+          <button type="button" class="btn-secondary copy-btn" data-copy-target="setup-manifest-yaml">Copy Manifest YAML</button>
+        </div>
+        <pre><code id="setup-manifest-yaml">{esc_yaml}</code></pre>
       </details>
     </div>
 
     <div class="card">
-      <h2>2. Set the 3 Required Worker Secrets</h2>
+      <h2>2. Set the 3 Required Worker Secrets{step2_badge}</h2>
       <p>Run these commands locally from your terminal (or let your AI agent run them):</p>
-      <pre><code># Generate a strong random pepper key (32 bytes base64)
+      <pre><code id="setup-secrets-cmd"># Generate a strong random pepper key (32 bytes base64)
 openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY
 
-# From Slack App > Basic Information > App Credentials > Signing Secret
+# From Slack App &gt; Basic Information &gt; App Credentials &gt; Signing Secret
 npx wrangler secret put SLACK_SIGNING_SECRET
 
-# From Slack App > OAuth &amp; Permissions > Bot User OAuth Token (xoxb-...)
+# From Slack App &gt; OAuth &amp; Permissions &gt; Bot User OAuth Token (xoxb-...)
 npx wrangler secret put SLACK_BOT_TOKEN</code></pre>
+      <div class="copy-row">
+        <button type="button" class="btn-secondary copy-btn" data-copy-target="setup-secrets-cmd">Copy Commands</button>
+      </div>
+      <p class="muted" style="font-size:0.85rem;margin-bottom:0;">Using a local/prebuilt install from <code>./scripts/setup-config.sh</code>? Append <code>-c wrangler.local.jsonc</code> to each <code>wrangler secret put</code> command.</p>
     </div>
 
     <div class="card">
-      <h2>3. Verify Event Subscriptions (for App Home)</h2>
+      <h2>3. Verify Event Subscriptions (for App Home){step3_badge}</h2>
       <p>Because Slack tests <code>{esc_origin}/events</code> during app creation (before <code>SLACK_SIGNING_SECRET</code> is set), open <strong>Event Subscriptions</strong> in your Slack App settings, click <strong>Retry</strong>, and click <strong>Save Changes</strong> so App Home events start delivering.</p>
     </div>
 
     <div class="card">
       <h2>4. Verify Installation</h2>
-      <pre><code>./scripts/doctor.sh {esc_origin}</code></pre>
-      <p class="muted">You can also click <strong>Run Doctor Check</strong> on <a href="/">the status page</a> (or inside Slack <strong>App Home</strong>). Once all checks pass, optionally set <code>ALLOWED_TEAM_ID</code> (and <code>ADMIN_USER_IDS</code>) under <code>vars</code> in your Wrangler config.</p>
+      <pre><code id="setup-doctor-cmd">./scripts/doctor.sh {esc_origin}</code></pre>
+      <div class="copy-row">
+        <button type="button" class="btn-secondary copy-btn" data-copy-target="setup-doctor-cmd">Copy Doctor Command</button>
+      </div>
+      <p class="muted" style="margin-bottom:0;">You can also click <strong>Run Doctor Check</strong> on <a href="/">the status page</a> (or inside Slack <strong>App Home</strong>). Once all checks pass, optionally set <code>ALLOWED_TEAM_ID</code>, <code>ADMIN_USER_IDS</code>, and <code>PUBLIC_ORIGIN</code> under <code>vars</code> in your Wrangler config.</p>
+    </div>
+
+    <div class="card" style="border-color:var(--ok);">
+      <h2 class="ok">You're ready — try it in Slack!</h2>
+      <p style="margin-bottom:0;">Type <code>{esc_cmd}</code> in any Slack channel or DM to send your first burn-on-read secret, or open the app's <strong>App Home</strong> tab to set personal defaults and review active external links.</p>
     </div>
 
     <div class="card">
-      <h2>5. Optional: Per-Vendor REST API Tokens</h2>
-      <p>Manage separate revocable bearer tokens stored strictly as SHA-256 hashes in D1 directly in Slack (<strong>App Home</strong> or <code>{esc_cmd}</code> → <strong>⚙️ Settings</strong> → <strong>Manage Tokens</strong>) or via CLI:</p>
-      <pre><code>./scripts/api-token.sh create --name "GitHub Actions"
+      <h2>Optional next steps</h2>
+      <p class="muted" style="margin-bottom:0.25rem;">Expand below only if you want CI/CD API delivery or phone-only Slack app upgrades.</p>
+
+      <details class="opt">
+        <summary>Per-Vendor REST API Tokens (CI/CD &amp; automations)</summary>
+        <p style="margin-top:0.65rem;">Manage separate revocable bearer tokens stored strictly as SHA-256 hashes in D1 directly in Slack (<strong>App Home</strong> or <code>{esc_cmd}</code> → <strong>⚙️ Settings</strong> → <strong>Manage Tokens</strong>) or via CLI:</p>
+        <pre><code>./scripts/api-token.sh create --name "GitHub Actions" --expires-in-days 90 --modes channel --targets C0123ABCD
 ./scripts/api-token.sh list
 ./scripts/api-token.sh revoke "GitHub Actions"
 
@@ -459,14 +527,13 @@ curl -X POST {esc_origin}/api/v1/secrets \
   -H "Authorization: Bearer sm_..." \
   -H "Content-Type: application/json" \
   -d '{{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD"}}'</code></pre>
-      <p class="muted">Send to a Slack channel (<code>channel</code> — ID recommended; lowercase names like <code>#ops-alerts</code> also accepted), user DM (<code>user</code>), email (<code>email</code>), or return a bot-safe external one-time URL (<code>"link": true</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
-      <p><a href="/upgrade">App Upgrade Status</a> · <a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
-    </div>
+        <p class="muted">Send to a Slack channel (<code>channel</code> — ID recommended; lowercase names like <code>#ops-alerts</code> also accepted), user DM (<code>user</code>), email (<code>email</code>), or return a bot-safe external one-time URL (<code>"link": true</code>). Call <code>DELETE /api/v1/secrets/&lt;id_hash&gt;</code> with the same token to revoke an unopened secret.</p>
+      </details>
 
-    <div class="card">
-      <h2>6. Optional: Phone-Only Upgrades &amp; Reinstalls</h2>
-      <p class="muted">Enable 1-tap Slack permission updates and reinstalls from your phone without CLI access by adding optional bindings:</p>
-      <pre><code># Under vars (non-secret):
+      <details class="opt">
+        <summary>Phone-Only Upgrades &amp; Reinstalls (OAuth + Manifest Auto-Sync)</summary>
+        <p class="muted" style="margin-top:0.65rem;">Enable 1-tap Slack permission updates and reinstalls from your phone without CLI access by adding optional bindings:</p>
+        <pre><code># Under vars (non-secret):
 #   SLACK_CLIENT_ID        (Basic Information &gt; App Credentials)
 #   ADMIN_USER_IDS         (optional comma-separated Slack user IDs)
 #
@@ -474,9 +541,41 @@ curl -X POST {esc_origin}/api/v1/secrets \
 npx wrangler secret put SLACK_CLIENT_SECRET
 # Optional for 1-tap Manifest API auto-sync (xoxe-1-... refresh token):
 npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
-      <p class="muted">OAuth bot tokens and rotated config refresh tokens are stored in D1 encrypted with domain-separated AES-256-GCM (<code>t1:...</code>) using <code>APP_ENCRYPTION_KEY</code>.</p>
+        <p class="muted" style="margin-bottom:0;">OAuth bot tokens and rotated config refresh tokens are stored in D1 encrypted with domain-separated AES-256-GCM (<code>t1:...</code>) using <code>APP_ENCRYPTION_KEY</code>.</p>
+      </details>
+
+      <p style="margin:1rem 0 0;"><a href="/upgrade">App Upgrade Status</a> · <a href="/">Back to status</a> · <a href="/health">Health JSON</a></p>
     </div>
   </main>
+  <script nonce="{esc_nonce}">
+  (() => {{
+    for (const btn of document.querySelectorAll(".copy-btn")) {{
+      const origLabel = btn.textContent || "Copy";
+      btn.addEventListener("click", async () => {{
+        const targetId = btn.getAttribute("data-copy-target");
+        const el = targetId ? document.getElementById(targetId) : null;
+        if (!el) return;
+        const text = el.textContent || "";
+        let ok = false;
+        try {{
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }} catch (_e) {{
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try {{ ok = document.execCommand("copy"); }} catch (_err) {{ ok = false; }}
+          document.body.removeChild(ta);
+        }}
+        btn.textContent = ok ? "Copied!" : "Copy failed — select manually";
+        setTimeout(() => {{ btn.textContent = origLabel; }}, 1800);
+      }});
+    }}
+  }})();
+  </script>
 </body>
 </html>"#
     )

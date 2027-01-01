@@ -247,7 +247,7 @@ pub fn build_create_secret_modal(
         "max_length": MAX_MODAL_INPUT_CHARS,
         "placeholder": {
             "type": "plain_text",
-            "text": "Enter your secret..."
+            "text": "Paste a password, API key, or recovery code..."
         }
     });
     if let Some(text) = initial_text.filter(|s| !s.is_empty()) {
@@ -863,7 +863,7 @@ pub fn build_app_home_view(
         "type": "header",
         "text": {
             "type": "plain_text",
-            "text": "Secret Message Defaults",
+            "text": "Secret Message",
             "emoji": true
         }
     })];
@@ -888,10 +888,17 @@ pub fn build_app_home_view(
         "type": "section",
         "text": {
             "type": "mrkdwn",
-            "text": format!("Personal defaults for `{escaped_cmd}`. Changes save automatically and only affect your account.")
+            "text": format!("Send one-time, self-destructing secrets in any channel or DM by typing `{escaped_cmd}` — or customize your personal defaults below.")
         }
     }));
     blocks.push(json!({ "type": "divider" }));
+    blocks.push(json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*Personal defaults*\nChanges save automatically and only affect your account."
+        }
+    }));
 
     blocks.push(json!({
         "type": "section",
@@ -1765,6 +1772,10 @@ mod tests {
         assert_eq!(max_len, MAX_MODAL_INPUT_CHARS as u64);
         assert!(max_len <= 3_000);
         assert_eq!(modal["blocks"][0]["element"]["initial_value"], "prefilled");
+        assert_eq!(
+            modal["blocks"][0]["element"]["placeholder"]["text"],
+            "Paste a password, API key, or recovery code..."
+        );
         assert_eq!(modal["blocks"][1]["block_id"], SECRET_LABEL_BLOCK_ID);
         assert_eq!(modal["blocks"][1]["optional"], true);
         assert_eq!(modal["blocks"][1]["label"]["text"], "Label");
@@ -1926,8 +1937,11 @@ mod tests {
         );
         assert_eq!(non_admin_home["type"], "home");
         let blocks = non_admin_home["blocks"].as_array().unwrap();
+        assert_eq!(blocks[0]["text"]["text"], "Secret Message");
         assert_eq!(blocks[2]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
         let serialized = serde_json::to_string(&blocks).unwrap();
+        assert!(serialized.contains("Send one-time, self-destructing secrets"));
+        assert!(serialized.contains("*Personal defaults*"));
         assert!(!serialized.contains("<!here>"));
         assert!(serialized.contains("&lt;!here&gt;"));
         assert!(serialized.contains("∗key∗"));

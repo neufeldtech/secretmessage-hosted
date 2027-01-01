@@ -614,7 +614,7 @@ fn hex_encode_16(bytes: [u8; 16]) -> String {
     out
 }
 
-fn html_page(body: String, secure: bool) -> Result<Response> {
+fn html_page(body: String, script_nonce: Option<&str>, secure: bool) -> Result<Response> {
     let mut resp = Response::from_html(body)?;
     let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
     let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
@@ -629,10 +629,13 @@ fn html_page(body: String, secure: bool) -> Result<Response> {
             "max-age=31536000; includeSubDomains",
         );
     }
-    let _ = resp.headers_mut().set(
-        "Content-Security-Policy",
-        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
-    );
+    let csp = match script_nonce {
+        Some(n) => format!(
+            "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-{n}'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        ),
+        None => "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'".to_string(),
+    };
+    let _ = resp.headers_mut().set("Content-Security-Policy", &csp);
     Ok(resp)
 }
 
@@ -967,8 +970,22 @@ async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
     let db_opt = env.d1("DB").ok();
     let (d1_ok, state) = probe_db_and_app_state(db_opt.as_ref()).await;
     let status = config_status_with_d1_token(env, state.bot_token_enc.is_some());
+    let nonce_bytes = match random_bytes::<16>() {
+        Ok(b) => b,
+        Err(_) => return Response::error("Internal Server Error", 500),
+    };
+    let nonce = hex_encode_16(nonce_bytes);
     html_page(
-        render_setup_page(&origin, &command, &status, d1_ok, APP_VERSION),
+        render_setup_page(
+            &origin,
+            &command,
+            &status,
+            d1_ok,
+            state.events_verified_at.is_some(),
+            &nonce,
+            APP_VERSION,
+        ),
+        Some(&nonce),
         secure,
     )
 }
