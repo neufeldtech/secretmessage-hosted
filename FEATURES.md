@@ -1,6 +1,6 @@
 # Secret Message (Self-Hosted) — full feature list
 
-A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.11**
+A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.12**
 (plus changes in development on `main`). This document describes what is implemented in
 the code, not what is planned.
 
@@ -75,7 +75,8 @@ Contents
   modal, Slack manifest `long_description` (About tab), and Worker web pages (`/s`, `/`,
   `/setup`, `/upgrade`, `/oauth/callback`) include links to `https://secretmessage.xyz`.
 - **Admin Doctor panel (`App health (Doctor)`)**: displays running version vs. latest
-  GitHub Release (with clickable release notes link and up-to-date checkmark), granted/missing bot scopes, `/events` verification status, custom app
+  GitHub Release (cached daily by cron, with clickable release notes link, up-to-date
+  checkmark, and **⬆️ How to Upgrade** modal button when outdated), granted/missing bot scopes, `/events` verification status, custom app
   icon detection (with **Download Logo PNG** and **Open Display Settings** buttons when the
   default Slack icon is still set), bot token source (`worker_secret` or `oauth_d1`), live
   `auth.test` status on **🩺 Run Doctor**, hardening flags (`ALLOWED_TEAM_ID`,
@@ -153,9 +154,10 @@ Contents
 ## Deployment, setup, and upgrades
 
 - **Three install paths**: AI agent runbook (`AGENTS.md` +
-  `skills/setup-secretmessage/SKILL.md`), prebuilt WASM CLI
-  (`./scripts/deploy-prebuilt.sh`), and fork + GitHub Actions
-  (`.github/workflows/deploy.yml` with Cargo cache).
+  `skills/setup-secretmessage/SKILL.md` + `skills/upgrade-secretmessage/SKILL.md`),
+  prebuilt WASM CLI (`./scripts/deploy-prebuilt.sh`), and fork + GitHub Actions
+  (`.github/workflows/deploy.yml` supporting both source builds with Cargo cache and
+  ~15s verified `prebuilt` deploys via `DEPLOY_MODE=prebuilt` or `workflow_dispatch`).
 - **Verified prebuilt releases**: `./scripts/deploy-prebuilt.sh` downloads
   `secretmessage-wasm.tar.gz` and `.sha256`, verifies SHA-256 checksums and GitHub
   Artifact Attestations (`gh attestation verify`; `SKIP_ATTESTATION=1` to bypass), rejects
@@ -165,7 +167,9 @@ Contents
   showing live D1, secrets, and `/events` status badges, a 1-click **Create Slack App from
   Manifest** deep link, embedded manifest YAML, 1-click **Copy** buttons, and
   `/logo.png?download=1` (1024×1024 PNG) for Slack App Icon upload.
-- **Mobile-first `/upgrade` page**: shows granted vs. missing bot scopes, App Home and
+- **Mobile-first `/upgrade` page**: shows a **Worker Software Update Available** card
+  (with 1-click copy for the AI agent upgrade prompt and `./scripts/deploy-prebuilt.sh`)
+  when a newer GitHub Release exists, plus granted vs. missing bot scopes, App Home and
   `/events` status, 1-tap Manifest YAML copy, Slack deep links, optional 1-tap
   `apps.manifest.update` (optimistic CAS rotation of `SLACK_CONFIG_REFRESH_TOKEN`), and
   optional single-workspace OAuth v2 reinstall (`POST /oauth/install` +
@@ -181,9 +185,10 @@ Contents
 - **Runtime and storage**: Rust compiled to WebAssembly (`worker` 0.10 / `worker-build`
   0.10) on Cloudflare Workers with Cloudflare D1 (`DB` binding) across 4 tables
   (`secrets`, `api_tokens`, `user_preferences`, `app_state`) managed by
-  `migrations/0001_init.sql` through `migrations/0008_api_token_scoping.sql`.
-- **Daily expiration sweep**: Cron Trigger (`0 3 * * *` UTC) purges expired rows from
-  D1.
+  `migrations/0001_init.sql` through `migrations/0009_release_check_cache.sql`.
+- **Daily maintenance cron**: Cron Trigger (`0 3 * * *` UTC) purges expired rows from
+  D1 and caches the latest upstream GitHub Release tag in `app_state` for passive admin
+  update notices.
 - **CLI scripts**: `scripts/setup-config.sh` (idempotent D1 provisioning, `<name>-db`
   auto-naming, `-c / --config` multi-workspace config files defaulting to
   `wrangler.local.jsonc`, and migrations), `scripts/build.sh` (release WASM build),
