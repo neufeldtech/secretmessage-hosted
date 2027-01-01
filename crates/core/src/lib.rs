@@ -9,6 +9,7 @@ pub mod slack_verify;
 pub mod upgrade;
 
 pub const PROJECT_SITE_URL: &str = "https://secretmessage.xyz";
+pub const PROJECT_REPO_URL: &str = "https://github.com/neufeldtech/secretmessage-hosted";
 
 pub use api::{
     build_bots_info_url, build_lookup_by_email_url, build_users_info_url, extract_bearer_token,

@@ -14,7 +14,8 @@ use crate::slack_models::{
     API_DOCS_MODAL_CALLBACK_ID, API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
     CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
-use crate::PROJECT_SITE_URL;
+use crate::upgrade::parse_semver;
+use crate::{PROJECT_REPO_URL, PROJECT_SITE_URL};
 use serde_json::{json, Map, Value};
 
 pub const SECRET_TEXT_BLOCK_ID: &str = "secret_text_block";
@@ -1021,6 +1022,25 @@ pub fn build_modal_view_update_response(view: Value) -> Value {
     })
 }
 
+fn github_release_tag_url(tag: &str) -> Option<String> {
+    let trimmed = tag.trim();
+    parse_semver(trimmed)?;
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+    {
+        return None;
+    }
+    let normalized = if trimmed.starts_with('v') {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix('V') {
+        format!("v{rest}")
+    } else {
+        format!("v{trimmed}")
+    };
+    Some(format!("{PROJECT_REPO_URL}/releases/tag/{normalized}"))
+}
+
 /// Builds the Slack App Home tab view showing live user defaults, active external links,
 /// and (for admins) external REST API token management and Doctor health controls.
 #[allow(clippy::too_many_arguments)]
@@ -1245,12 +1265,24 @@ pub fn build_app_home_view(
     if let Some(doc) = doctor {
         let version_line = match doc.latest_release.as_deref() {
             Some(latest) if doc.update_available => {
-                format!(
-                    "• *Version:* `v{version}` — :arrow_up: `{}` available",
-                    escape_slack_mrkdwn_code(latest)
-                )
+                let escaped = escape_slack_mrkdwn_code(latest);
+                if let Some(url) = github_release_tag_url(latest) {
+                    format!(
+                        "• *Version:* `v{version}` — :arrow_up: `{escaped}` available (<{url}|release notes>)"
+                    )
+                } else {
+                    format!("• *Version:* `v{version}` — :arrow_up: `{escaped}` available")
+                }
             }
-            Some(_) => format!("• *Version:* `v{version}` — up to date"),
+            Some(_) => {
+                if let Some(url) = github_release_tag_url(version) {
+                    format!(
+                        "• *Version:* `v{version}` — :white_check_mark: up to date (<{url}|release notes>)"
+                    )
+                } else {
+                    format!("• *Version:* `v{version}` — :white_check_mark: up to date")
+                }
+            }
             None => format!("• *Version:* `v{version}`"),
         };
         let scopes_line = if doc.missing_scopes.is_empty() {
@@ -1373,7 +1405,7 @@ pub fn build_app_home_view(
         "elements": [
             {
                 "type": "mrkdwn",
-                "text": format!("<{PROJECT_SITE_URL}|Secret Message> v{version} · Also available via *⚙️ Settings* inside `{escaped_cmd}` · <{PROJECT_SITE_URL}|secretmessage.xyz>")
+                "text": format!("Secret Message `v{version}` · Also available via *⚙️ Settings* inside `{escaped_cmd}` · <{PROJECT_SITE_URL}|secretmessage.xyz>")
             }
         ]
     }));
@@ -2224,6 +2256,9 @@ mod tests {
         assert!(admin_serialized.contains("App health (Doctor)"));
         assert!(admin_serialized.contains("v0.4.0"));
         assert!(admin_serialized.contains("available"));
+        assert!(admin_serialized
+            .contains("https://github.com/neufeldtech/secretmessage-hosted/releases/tag/v0.4.0"));
+        assert!(admin_serialized.contains("Secret Message `v0.3.2`"));
         assert!(admin_serialized.contains("auth.test` OK"));
         assert!(admin_serialized.contains("Event Subscriptions → Retry → Save"));
         assert!(admin_serialized.contains("Default Slack robot"));
@@ -2232,6 +2267,8 @@ mod tests {
 
         doctor.custom_icon_set = Some(true);
         doctor.weak_encryption_key = true;
+        doctor.update_available = false;
+        doctor.latest_release = Some("v0.3.2".to_string());
         let custom_icon_home = build_app_home_view(
             &prefs,
             &links,
@@ -2249,6 +2286,9 @@ mod tests {
         let custom_serialized = serde_json::to_string(&custom_icon_home["blocks"]).unwrap();
         assert!(custom_serialized.contains("Custom logo uploaded"));
         assert!(custom_serialized.contains("Shorter than 32 bytes"));
+        assert!(custom_serialized.contains(":white_check_mark: up to date"));
+        assert!(custom_serialized
+            .contains("https://github.com/neufeldtech/secretmessage-hosted/releases/tag/v0.3.2"));
         assert!(!custom_serialized.contains(ACTION_OPEN_LOGO_DOWNLOAD));
         assert!(!custom_serialized.contains(ACTION_OPEN_APP_SETTINGS));
     }
