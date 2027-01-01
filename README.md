@@ -9,9 +9,51 @@
 > **Stop leaving passwords, API keys, and recovery codes in Slack history forever.**
 > Send one-time, self-destructing secrets in Slack or via bot-safe external web links — self-hosted in Rust on your own **Cloudflare Workers Free plan (`$0/mo`)** with zero plaintext stored in the database.
 
-[Features](#features) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
+[Screenshots](#see-it-in-action) · [Features](#features) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
 
-<!-- SCREENSHOTS: real Slack and web reveal screenshots will be added in Stage 3 under assets/screenshots/ -->
+---
+
+## See It in Action
+
+### Send & Burn in Slack
+
+<table>
+  <tr>
+    <td width="48%" valign="top" align="center">
+      <img src="assets/screenshots/composer-modal.png" alt="Send a Secret Slack composer modal" />
+      <br><sub>Compose via <code>/secret</code> with label, delivery mode &amp; quick expiry</sub>
+    </td>
+    <td width="52%" valign="top" align="center">
+      <img src="assets/screenshots/slack-envelope.png" alt="Burn-on-read Slack channel envelope" />
+      <br><sub>Burn-on-read channel envelope — deleted after 1 view</sub>
+      <br><br>
+      <img src="assets/screenshots/slack-external-link.png" alt="External one-time link ready ephemeral message in Slack" />
+      <br><sub>External one-time link ready with DM-on-open &amp; instant revoke</sub>
+    </td>
+  </tr>
+</table>
+
+### Bot-Safe External One-Time Links (`/s`)
+
+<table>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <img src="assets/screenshots/web-reveal-ready.png" alt="Bot-safe click-to-reveal secret page before opening" />
+      <br><sub>Click-to-reveal prevents link unfurlers &amp; email scanners from burning secrets</sub>
+    </td>
+    <td width="50%" valign="top" align="center">
+      <img src="assets/screenshots/web-reveal-opened.png" alt="Revealed one-time secret page after atomic deletion" />
+      <br><sub>Revealed once in-browser and atomically erased from D1</sub>
+    </td>
+  </tr>
+</table>
+
+### Slack App Home
+
+<p align="center">
+  <img src="assets/screenshots/app-home.png" alt="Slack App Home tab with personal defaults, active external links, scoped API tokens, and Doctor health check" width="820" />
+  <br><sub>Personal defaults, active external links, scoped REST API tokens &amp; built-in Doctor health check</sub>
+</p>
 
 ---
 
@@ -49,6 +91,14 @@
 | **Option 2: Prebuilt WASM CLI** | ~2 min | No | Direct terminal deploy with verified SHA-256 + SLSA attestation |
 | **Option 3: 1-Click Deploy to Cloudflare** | ~5 min | No (Workers Builds) | Browser-first setup with auto-deploys on push |
 | **Option 4: Fork + GitHub Actions** | ~3 min | No (CI build) | Team forks with 1-click "Sync fork" auto-deploys |
+
+<details>
+<summary>Preview the guided <code>/setup</code> page</summary>
+<br>
+<p align="center">
+  <img src="assets/screenshots/setup-page.png" alt="Guided 4-step /setup page with live status checklist and 1-click Copy buttons" width="460" />
+</p>
+</details>
 
 ### Option 1: Let an AI Agent Set It Up (~2 min)
 
