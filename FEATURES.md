@@ -192,8 +192,11 @@ Contents
   release check), `scripts/api-token.sh` (`create`/`list`/`revoke` API tokens with expiry
   and scoping), `scripts/reset-app-tokens.sh` (clear cached D1 OAuth/config tokens), and
   `scripts/update-upstream.sh` (pull upstream updates for standalone clones).
-- **CI and release automation**: `.github/workflows/ci.yml` (`cargo fmt`, `clippy -D
-  warnings`, `cargo test`, WASM build, and both `wrangler deploy --dry-run` checks),
+- **CI, security auditing, and release automation**: `.github/workflows/ci.yml`
+  (`cargo fmt`, `clippy -D warnings`, `cargo test`, WASM build, and both `wrangler
+  deploy --dry-run` checks), `.github/workflows/security.yml` (PR and weekly `cargo
+  audit` + `npm audit --audit-level=high`), `.github/dependabot.yml` (grouped weekly
+  Cargo, npm, and GitHub Actions updates with release cooldowns),
   `.github/workflows/release.yml` (tag/version lockstep check, test, WASM tarball,
   SHA-256, SLSA provenance attestation, GitHub Release publishing), and
   `.github/workflows/deploy.yml` (automated fork deploys).

@@ -8,6 +8,7 @@
     "build": "./scripts/build.sh",
     "dev": "wrangler dev",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy:local": "./scripts/build.sh && wrangler d1 migrations apply DB --remote -c wrangler.local.jsonc && wrangler deploy -c wrangler.local.jsonc",
     "deploy:prebuilt": "./scripts/deploy-prebuilt.sh",
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "migrate:remote": "wrangler d1 migrations apply DB --remote",
