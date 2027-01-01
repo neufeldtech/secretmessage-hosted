@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Pure-Rust core logic (crypto, Slack verification, Block Kit UI, manifest generation) for secretmessage-hosted"
 
 [dependencies]
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 base64 = "0.23"
 hex = "0.4"
 hkdf = "0.12"
