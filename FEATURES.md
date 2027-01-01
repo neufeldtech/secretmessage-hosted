@@ -1,6 +1,6 @@
 # Secret Message (Self-Hosted) — full feature list
 
-A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.12**
+A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.13**
 (plus changes in development on `main`). This document describes what is implemented in
 the code, not what is planned.
 
