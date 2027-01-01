@@ -496,19 +496,37 @@ pub async fn save_oauth_bot_token(
 
 pub async fn save_config_refresh_token(
     db: &D1Database,
+    expected_prev_enc: Option<&str>,
     refresh_token_enc: &str,
     now_unix: i64,
-) -> Result<()> {
-    db.prepare(
-        "INSERT INTO app_state (id, config_refresh_token_enc, updated_at) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET config_refresh_token_enc = excluded.config_refresh_token_enc, updated_at = excluded.updated_at",
-    )
-    .bind(&[
-        JsValue::from_str(refresh_token_enc),
-        JsValue::from_f64(now_unix as f64),
-    ])?
-    .run()
-    .await?;
-    Ok(())
+) -> Result<bool> {
+    let result = match expected_prev_enc {
+        Some(prev) => {
+            db.prepare(
+                "UPDATE app_state SET config_refresh_token_enc = ?1, updated_at = ?2 WHERE id = 1 AND config_refresh_token_enc = ?3",
+            )
+            .bind(&[
+                JsValue::from_str(refresh_token_enc),
+                JsValue::from_f64(now_unix as f64),
+                JsValue::from_str(prev),
+            ])?
+            .run()
+            .await?
+        }
+        None => {
+            db.prepare(
+                "INSERT INTO app_state (id, config_refresh_token_enc, updated_at) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET config_refresh_token_enc = excluded.config_refresh_token_enc, updated_at = excluded.updated_at WHERE app_state.config_refresh_token_enc IS NULL",
+            )
+            .bind(&[
+                JsValue::from_str(refresh_token_enc),
+                JsValue::from_f64(now_unix as f64),
+            ])?
+            .run()
+            .await?
+        }
+    };
+    let changes = result.meta()?.and_then(|meta| meta.changes).unwrap_or(0);
+    Ok(changes > 0)
 }
 
 pub async fn record_manifest_synced(db: &D1Database, now_unix: i64) -> Result<()> {

@@ -52,6 +52,7 @@ jobs:
           ALLOWED_TEAM_ID: ${{ vars.ALLOWED_TEAM_ID || '' }}
           ADMIN_USER_IDS: ${{ vars.ADMIN_USER_IDS || '' }}
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID || '' }}
+          PUBLIC_ORIGIN: ${{ vars.PUBLIC_ORIGIN || '' }}
         run: |
           node -e '
           const fs = require("fs");
@@ -70,6 +71,9 @@ jobs:
           }
           if (process.env.SLACK_CLIENT_ID) {
             cfg.vars.SLACK_CLIENT_ID = process.env.SLACK_CLIENT_ID;
+          }
+          if (process.env.PUBLIC_ORIGIN) {
+            cfg.vars.PUBLIC_ORIGIN = process.env.PUBLIC_ORIGIN;
           }
           fs.writeFileSync("wrangler.ci.jsonc", JSON.stringify(cfg, null, 2) + "\n");
           '

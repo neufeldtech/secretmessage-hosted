@@ -1,6 +1,7 @@
 use crate::config::{
-    admin_user_ids_raw, allowed_team_id, config_status_with_d1_token, load_base_secrets, log_error,
-    log_info, log_warn, now_unix_secs, oauth_configured, random_bytes, slack_client_id,
+    admin_signing_key, admin_user_ids_raw, allowed_team_id, config_status_with_d1_token,
+    encryption_key_is_strong, load_base_secrets, log_error, log_info, log_warn, now_unix_secs,
+    oauth_configured, previous_encryption_key, public_origin, random_bytes, slack_client_id,
     slack_client_secret, slack_command, slack_config_refresh_token_secret, static_bot_token,
     APP_VERSION,
 };
@@ -49,7 +50,7 @@ use secretmessage_core::{
     validate_api_token_name, validate_create_secret_request, validate_expiry_timestamp,
     validate_label, validate_response_url, verify_oauth_state, verify_slack_signature,
     verify_upgrade_csrf_token, verify_upgrade_handoff_token, verify_upgrade_token,
-    AppHomeApiTokens, AppHomeDoctorSummary, CreateSecretRequest, DeliveryTarget,
+    AppHomeApiTokens, AppHomeDoctorSummary, CreateSecretRequest, CryptoError, DeliveryTarget,
     InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice,
     UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
     ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
@@ -102,13 +103,62 @@ impl TokenSource {
     }
 }
 
+fn decrypt_v1_with_fallback(
+    env: &Env,
+    ciphertext: &str,
+    secret_id: &str,
+    primary_key: &str,
+) -> std::result::Result<String, CryptoError> {
+    match decrypt_v1(ciphertext, secret_id, primary_key) {
+        Ok(pt) => Ok(pt),
+        Err(primary_err) => {
+            if let Some(prev_key) = previous_encryption_key(env) {
+                if prev_key != primary_key {
+                    return decrypt_v1(ciphertext, secret_id, &prev_key);
+                }
+            }
+            Err(primary_err)
+        }
+    }
+}
+
+fn decrypt_token_v1_with_fallback(
+    env: &Env,
+    ciphertext: &str,
+    purpose: &str,
+    primary_key: &str,
+) -> std::result::Result<String, CryptoError> {
+    match decrypt_token_v1(ciphertext, purpose, primary_key) {
+        Ok(pt) => Ok(pt),
+        Err(primary_err) => {
+            if let Some(prev_key) = previous_encryption_key(env) {
+                if prev_key != primary_key {
+                    return decrypt_token_v1(ciphertext, purpose, &prev_key);
+                }
+            }
+            Err(primary_err)
+        }
+    }
+}
+
+fn fallback_static_bot_token(
+    env: &Env,
+    source: TokenSource,
+    current_token: &str,
+) -> Option<String> {
+    if source != TokenSource::OAuthD1 {
+        return None;
+    }
+    static_bot_token(env).filter(|st| st != current_token)
+}
+
 fn resolve_bot_token(
     env: &Env,
     encryption_key: &str,
     state: &AppState,
 ) -> Option<(String, TokenSource)> {
     if let Some(ref enc) = state.bot_token_enc {
-        match decrypt_token_v1(enc, TOKEN_PURPOSE_SLACK_BOT, encryption_key) {
+        match decrypt_token_v1_with_fallback(env, enc, TOKEN_PURPOSE_SLACK_BOT, encryption_key) {
             Ok(tok) if !tok.trim().is_empty() => return Some((tok, TokenSource::OAuthD1)),
             Ok(_) => {}
             Err(err) => {
@@ -160,6 +210,7 @@ struct HomeDoctorFlags {
     oauth_configured: bool,
     manifest_sync_configured: bool,
     token_source: Option<&'static str>,
+    weak_encryption_key: bool,
 }
 
 fn build_home_doctor_flags(
@@ -176,6 +227,7 @@ fn build_home_doctor_flags(
         manifest_sync_configured: state.config_refresh_token_enc.is_some()
             || slack_config_refresh_token_secret(env).is_some(),
         token_source,
+        weak_encryption_key: !encryption_key_is_strong(env),
     }
 }
 
@@ -262,7 +314,8 @@ async fn build_upgrade_url_if_admin(
     if !resolve_is_admin(env, bot_token, user_id).await {
         return None;
     }
-    let token = sign_upgrade_handoff_token(encryption_key, team_id, user_id, now)?;
+    let signing_key = admin_signing_key(env, encryption_key);
+    let token = sign_upgrade_handoff_token(&signing_key, team_id, user_id, now)?;
     Some(format!("{}/upgrade#{token}", origin.trim_end_matches('/')))
 }
 
@@ -414,7 +467,8 @@ async fn verify_upgrade_session_cookie_with_token(
 ) -> Option<(secretmessage_core::UpgradeTokenClaims, String)> {
     let raw_cookie = req.headers().get("cookie").ok().flatten()?;
     let tok = extract_cookie(&raw_cookie, upgrade_session_cookie_name(secure))?;
-    let claims = verify_upgrade_token(encryption_key, tok, now)?;
+    let signing_key = admin_signing_key(env, encryption_key);
+    let claims = verify_upgrade_token(&signing_key, tok, now)?;
     if !is_team_allowed_for_state(env, state, &claims.team_id)
         || !resolve_is_admin(env, bot_token, &claims.user_id).await
     {
@@ -542,6 +596,10 @@ fn request_origin(req: &Request) -> String {
     }
 }
 
+fn effective_origin(req: &Request, env: &Env) -> String {
+    public_origin(env).unwrap_or_else(|| request_origin(req))
+}
+
 fn verify_request_signature(req: &Request, raw_body: &[u8], signing_secret: &str) -> bool {
     let ts = req
         .headers()
@@ -654,14 +712,15 @@ struct HomeRefreshOptions<'a> {
 }
 
 async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
-    let origin = request_origin(req);
-    let secure = origin.starts_with("https://");
+    let req_origin = request_origin(req);
+    let display_origin = effective_origin(req, env);
+    let secure = req_origin.starts_with("https://");
     let now = now_unix_secs();
     let command = slack_command(env);
     let db_opt = env.d1("DB").ok();
     let (d1_ok, mut state) = probe_db_and_app_state(db_opt.as_ref()).await;
     let base = load_base_secrets(env).ok();
-    let resolved_token = base
+    let mut resolved_token = base
         .as_ref()
         .and_then(|(_, key)| resolve_bot_token(env, key, &state));
     let resolved_tok_str = resolved_token.as_ref().map(|(tok, _)| tok.as_str());
@@ -685,13 +744,34 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
     let mut custom_icon_set = None;
     let mut latest_release: Option<String> = None;
     if live_check {
-        if let Some((ref tok, _)) = resolved_token {
-            match auth_test(tok).await {
+        if let Some((ref tok, src)) = resolved_token.clone() {
+            let mut active_tok = tok.clone();
+            let first_res = auth_test(&active_tok).await;
+            let auth_res = match first_res {
+                Err(err) if is_token_disconnected_error(&err.code) => {
+                    if let Some(fb) = fallback_static_bot_token(env, src, &active_tok) {
+                        log_warn(
+                            "oauth_bot_token_fallback_to_secret",
+                            json!({ "code": err.code }),
+                        );
+                        active_tok = fb.clone();
+                        let fb_res = auth_test(&active_tok).await;
+                        if fb_res.is_ok() {
+                            resolved_token = Some((fb, TokenSource::WorkerSecret));
+                        }
+                        fb_res
+                    } else {
+                        Err(err)
+                    }
+                }
+                other => other,
+            };
+            match auth_res {
                 Ok(res) => {
                     live_auth_ok = Some(true);
                     let mut discovered_app_id = None;
                     if let Some(ref bot_id) = res.bot_id {
-                        if let Ok(info) = get_bot_info(tok, bot_id).await {
+                        if let Ok(info) = get_bot_info(&active_tok, bot_id).await {
                             custom_icon_set = info
                                 .icon_url
                                 .as_deref()
@@ -760,7 +840,7 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
         .unwrap_or(false);
 
     let model = HomePageModel {
-        origin: &origin,
+        origin: &display_origin,
         command: &command,
         version: APP_VERSION,
         status: &status,
@@ -774,6 +854,7 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
         oauth_configured: oauth_configured(env),
         manifest_sync_configured,
         admin_session,
+        weak_encryption_key: !encryption_key_is_strong(env),
         live_checked: live_check,
         live_auth_ok,
         latest_release: latest_release.as_deref(),
@@ -784,7 +865,7 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
 }
 
 async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
-    let origin = request_origin(req);
+    let origin = effective_origin(req, env);
     let command = slack_command(env);
     let db_opt = env.d1("DB").ok();
     let (d1_ok, state) = probe_db_and_app_state(db_opt.as_ref()).await;
@@ -875,8 +956,8 @@ async fn handle_upgrade_session(req: &mut Request, env: &Env) -> Result<Response
     let state = load_app_state_safe(db_opt.as_ref()).await;
     let bot_tok = resolve_bot_token(env, &encryption_key, &state).map(|(t, _)| t);
 
-    let Some(claims) = verify_upgrade_handoff_token(&encryption_key, parsed.token.trim(), now)
-    else {
+    let signing_key = admin_signing_key(env, &encryption_key);
+    let Some(claims) = verify_upgrade_handoff_token(&signing_key, parsed.token.trim(), now) else {
         return no_store_json_status(403, &json!({ "ok": false, "error": "invalid_link" }));
     };
     if !is_team_allowed_for_state(env, &state, &claims.team_id)
@@ -885,8 +966,7 @@ async fn handle_upgrade_session(req: &mut Request, env: &Env) -> Result<Response
         return no_store_json_status(403, &json!({ "ok": false, "error": "invalid_link" }));
     }
 
-    let Some(session_tok) =
-        sign_upgrade_token(&encryption_key, &claims.team_id, &claims.user_id, now)
+    let Some(session_tok) = sign_upgrade_token(&signing_key, &claims.team_id, &claims.user_id, now)
     else {
         return no_store_json_status(500, &json!({ "ok": false, "error": "session_failed" }));
     };
@@ -904,9 +984,10 @@ async fn handle_upgrade_session(req: &mut Request, env: &Env) -> Result<Response
 }
 
 async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
-    let origin = request_origin(req);
+    let req_origin = request_origin(req);
+    let display_origin = effective_origin(req, env);
     let command = slack_command(env);
-    let secure = origin.starts_with("https://");
+    let secure = req_origin.starts_with("https://");
     let now = now_unix_secs();
 
     if query_param(req, "t").is_some() {
@@ -917,7 +998,7 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
     let mut state = load_app_state_safe(db_opt.as_ref()).await;
     let base = load_base_secrets(env).ok();
 
-    let resolved = base
+    let mut resolved = base
         .as_ref()
         .and_then(|(_, key)| resolve_bot_token(env, key, &state));
     let resolved_tok_str = resolved.as_ref().map(|(tok, _)| tok.as_str());
@@ -939,8 +1020,10 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
     };
     let admin_session = session.is_some();
     let csrf_token = session.as_ref().and_then(|(_, raw_tok)| {
-        base.as_ref()
-            .and_then(|(_, key)| derive_upgrade_csrf_token(key, raw_tok))
+        base.as_ref().and_then(|(_, key)| {
+            let signing_key = admin_signing_key(env, key);
+            derive_upgrade_csrf_token(&signing_key, raw_tok)
+        })
     });
 
     let force_refresh = query_param(req, "refresh").as_deref() == Some("1");
@@ -950,9 +1033,28 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
     let mut token_disconnected = resolved.is_none();
 
     if admin_session {
-        if let Some((ref tok, _)) = resolved {
+        if let Some((ref tok, src)) = resolved.clone() {
             if state.granted_scopes.is_none() || force_refresh {
-                match auth_test(tok).await {
+                let first_res = auth_test(tok).await;
+                let auth_res = match first_res {
+                    Err(err) if is_token_disconnected_error(&err.code) => {
+                        if let Some(fb) = fallback_static_bot_token(env, src, tok) {
+                            log_warn(
+                                "oauth_bot_token_fallback_to_secret",
+                                json!({ "code": err.code }),
+                            );
+                            let fb_res = auth_test(&fb).await;
+                            if fb_res.is_ok() {
+                                resolved = Some((fb, TokenSource::WorkerSecret));
+                            }
+                            fb_res
+                        } else {
+                            Err(err)
+                        }
+                    }
+                    other => other,
+                };
+                match auth_res {
                     Ok(res) => {
                         if let Some(db) = db_opt.as_ref() {
                             maybe_sync_app_telemetry(
@@ -1026,7 +1128,7 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
         None
     };
     let model = UpgradePageModel {
-        origin: &origin,
+        origin: &display_origin,
         command: &command,
         version: APP_VERSION,
         team_id: effective_team_id.as_deref(),
@@ -1077,7 +1179,8 @@ fn start_oauth_redirect(
         Ok(n) => n,
         Err(_) => return Response::error("Internal Server Error", 500),
     };
-    let Some(oauth_state) = sign_oauth_state(encryption_key, nonce, user_id, now) else {
+    let signing_key = admin_signing_key(env, encryption_key);
+    let Some(oauth_state) = sign_oauth_state(&signing_key, nonce, user_id, now) else {
         return Response::error("Internal Server Error", 500);
     };
     let cookies = vec![cookie_header(
@@ -1095,8 +1198,9 @@ fn start_oauth_redirect(
 }
 
 async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Response> {
-    let origin = request_origin(req);
-    let secure = origin.starts_with("https://");
+    let req_origin = request_origin(req);
+    let public_url_origin = effective_origin(req, env);
+    let secure = req_origin.starts_with("https://");
     let now = now_unix_secs();
 
     let (_, encryption_key) = match load_base_secrets(env) {
@@ -1126,7 +1230,7 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
 
     let sfs = req.headers().get("sec-fetch-site").ok().flatten();
     let hdr_origin = req.headers().get("origin").ok().flatten();
-    if !is_same_origin_post(&origin, sfs.as_deref(), hdr_origin.as_deref()) {
+    if !is_same_origin_post(&req_origin, sfs.as_deref(), hdr_origin.as_deref()) {
         log_warn(
             "sync_manifest_forbidden",
             json!({
@@ -1144,7 +1248,8 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
     };
     let body_str = std::str::from_utf8(&raw_body).unwrap_or_default();
     let csrf_token = parse_form_param(body_str, "csrf_token").unwrap_or_default();
-    if !verify_upgrade_csrf_token(&encryption_key, &session_tok, &csrf_token) {
+    let signing_key = admin_signing_key(env, &encryption_key);
+    if !verify_upgrade_csrf_token(&signing_key, &session_tok, &csrf_token) {
         log_warn(
             "sync_manifest_forbidden",
             json!({ "reason": "csrf_check_failed" }),
@@ -1166,34 +1271,97 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
         return redirect_with_cookies(303, "/upgrade?err=missing_app_id", &[]);
     };
 
-    let refresh_token = match state.config_refresh_token_enc.as_deref() {
-        Some(enc) => {
-            match decrypt_token_v1(enc, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, &encryption_key) {
-                Ok(tok) => tok,
-                Err(err) => {
+    let prev_refresh_enc = state.config_refresh_token_enc.clone();
+    let secret_refresh_fallback = slack_config_refresh_token_secret(env);
+    let mut used_d1_token: Option<String> = None;
+
+    let initial_refresh = match prev_refresh_enc.as_deref() {
+        Some(enc) => match decrypt_token_v1_with_fallback(
+            env,
+            enc,
+            TOKEN_PURPOSE_SLACK_CONFIG_REFRESH,
+            &encryption_key,
+        ) {
+            Ok(tok) => {
+                used_d1_token = Some(tok.clone());
+                Some(tok)
+            }
+            Err(err) => {
+                log_error(
+                    "config_refresh_decrypt_failed",
+                    json!({ "error": err.to_string() }),
+                );
+                None
+            }
+        },
+        None => None,
+    };
+
+    let rotated = match initial_refresh {
+        Some(ref tok) => match rotate_config_token(tok).await {
+            Ok(r) => r,
+            Err(err) => {
+                if let Some(ref fb) = secret_refresh_fallback {
+                    if used_d1_token.as_deref() != Some(fb.as_str()) {
+                        log_warn(
+                            "config_refresh_fallback_to_secret",
+                            json!({ "code": err.code }),
+                        );
+                        match rotate_config_token(fb).await {
+                            Ok(r) => r,
+                            Err(fb_err) => {
+                                log_error(
+                                    "config_token_rotate_failed",
+                                    json!({ "code": fb_err.code, "status": fb_err.status }),
+                                );
+                                return redirect_with_cookies(
+                                    303,
+                                    "/upgrade?err=rotate_failed",
+                                    &[],
+                                );
+                            }
+                        }
+                    } else {
+                        log_error(
+                            "config_token_rotate_failed",
+                            json!({ "code": err.code, "status": err.status }),
+                        );
+                        return redirect_with_cookies(303, "/upgrade?err=rotate_failed", &[]);
+                    }
+                } else {
                     log_error(
-                        "config_refresh_decrypt_failed",
-                        json!({ "error": err.to_string() }),
+                        "config_token_rotate_failed",
+                        json!({ "code": err.code, "status": err.status }),
                     );
                     return redirect_with_cookies(303, "/upgrade?err=rotate_failed", &[]);
                 }
             }
-        }
-        None => match slack_config_refresh_token_secret(env) {
-            Some(tok) => tok,
-            None => return redirect_with_cookies(303, "/upgrade?err=sync_not_configured", &[]),
         },
-    };
-
-    let rotated = match rotate_config_token(&refresh_token).await {
-        Ok(r) => r,
-        Err(err) => {
-            log_error(
-                "config_token_rotate_failed",
-                json!({ "code": err.code, "status": err.status }),
-            );
-            return redirect_with_cookies(303, "/upgrade?err=rotate_failed", &[]);
-        }
+        None => match secret_refresh_fallback {
+            Some(ref fb) => {
+                if prev_refresh_enc.is_some() {
+                    log_warn("config_refresh_fallback_to_secret", json!({}));
+                }
+                match rotate_config_token(fb).await {
+                    Ok(r) => r,
+                    Err(err) => {
+                        log_error(
+                            "config_token_rotate_failed",
+                            json!({ "code": err.code, "status": err.status }),
+                        );
+                        return redirect_with_cookies(303, "/upgrade?err=rotate_failed", &[]);
+                    }
+                }
+            }
+            None => {
+                let code = if prev_refresh_enc.is_some() {
+                    "rotate_failed"
+                } else {
+                    "sync_not_configured"
+                };
+                return redirect_with_cookies(303, &format!("/upgrade?err={code}"), &[]);
+            }
+        },
     };
 
     // Always persist the single-use rotated refresh token BEFORE updating the manifest.
@@ -1216,20 +1384,29 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
             return redirect_with_cookies(303, "/upgrade?err=rotate_failed", &[]);
         }
     };
-    if let Err(err) = save_config_refresh_token(&db, &refresh_enc, now).await {
-        log_error(
-            "config_refresh_save_failed",
-            json!({ "error": err.to_string() }),
-        );
-        return redirect_with_cookies(303, "/upgrade?err=db_error", &[]);
+    match save_config_refresh_token(&db, prev_refresh_enc.as_deref(), &refresh_enc, now).await {
+        Ok(true) => {}
+        Ok(false) => {
+            log_warn("config_refresh_cas_conflict", json!({}));
+            return redirect_with_cookies(303, "/upgrade?err=rotate_conflict", &[]);
+        }
+        Err(err) => {
+            log_error(
+                "config_refresh_save_failed",
+                json!({ "error": err.to_string() }),
+            );
+            return redirect_with_cookies(303, "/upgrade?err=db_error", &[]);
+        }
     }
 
     let command = slack_command(env);
-    let manifest_json = match serde_json::to_string(&render_slack_manifest_json(&origin, &command))
-    {
-        Ok(j) => j,
-        Err(_) => return redirect_with_cookies(303, "/upgrade?err=manifest_update_failed", &[]),
-    };
+    let manifest_json =
+        match serde_json::to_string(&render_slack_manifest_json(&public_url_origin, &command)) {
+            Ok(j) => j,
+            Err(_) => {
+                return redirect_with_cookies(303, "/upgrade?err=manifest_update_failed", &[])
+            }
+        };
 
     if let Err(err) = update_app_manifest(&rotated.access_token, &app_id, &manifest_json).await {
         log_error(
@@ -1254,7 +1431,7 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
     if next_target == "oauth" && oauth_configured(env) {
         return start_oauth_redirect(
             env,
-            &origin,
+            &public_url_origin,
             &encryption_key,
             &state,
             &claims.user_id,
@@ -1266,8 +1443,9 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
 }
 
 async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> {
-    let origin = request_origin(req);
-    let secure = origin.starts_with("https://");
+    let req_origin = request_origin(req);
+    let public_url_origin = effective_origin(req, env);
+    let secure = req_origin.starts_with("https://");
     let now = now_unix_secs();
 
     let (_, encryption_key) = match load_base_secrets(env) {
@@ -1295,7 +1473,7 @@ async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> 
 
     let sfs = req.headers().get("sec-fetch-site").ok().flatten();
     let hdr_origin = req.headers().get("origin").ok().flatten();
-    if !is_same_origin_post(&origin, sfs.as_deref(), hdr_origin.as_deref()) {
+    if !is_same_origin_post(&req_origin, sfs.as_deref(), hdr_origin.as_deref()) {
         log_warn(
             "oauth_install_forbidden",
             json!({ "reason": "origin_check_failed", "sec_fetch_site": sfs }),
@@ -1310,7 +1488,8 @@ async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> 
     };
     let body_str = std::str::from_utf8(&raw_body).unwrap_or_default();
     let csrf_token = parse_form_param(body_str, "csrf_token").unwrap_or_default();
-    if !verify_upgrade_csrf_token(&encryption_key, &session_tok, &csrf_token) {
+    let signing_key = admin_signing_key(env, &encryption_key);
+    if !verify_upgrade_csrf_token(&signing_key, &session_tok, &csrf_token) {
         log_warn(
             "oauth_install_forbidden",
             json!({ "reason": "csrf_check_failed" }),
@@ -1320,7 +1499,7 @@ async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> 
 
     start_oauth_redirect(
         env,
-        &origin,
+        &public_url_origin,
         &encryption_key,
         &state_row,
         &claims.user_id,
@@ -1330,8 +1509,9 @@ async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> 
 }
 
 async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Result<Response> {
-    let origin = request_origin(req);
-    let secure = origin.starts_with("https://");
+    let req_origin = request_origin(req);
+    let public_url_origin = effective_origin(req, env);
+    let secure = req_origin.starts_with("https://");
     let now = now_unix_secs();
     let clear_state = vec![cookie_header(
         OAUTH_STATE_COOKIE,
@@ -1373,7 +1553,8 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         .and_then(|hdr| extract_cookie(&hdr, OAUTH_STATE_COOKIE).map(ToOwned::to_owned))
         .unwrap_or_default();
 
-    let Some(claims) = verify_oauth_state(&encryption_key, &state_param, &cookie_state, now) else {
+    let signing_key = admin_signing_key(env, &encryption_key);
+    let Some(claims) = verify_oauth_state(&signing_key, &state_param, &cookie_state, now) else {
         let resp = no_store_html_page(
             render_oauth_result_page(
                 false,
@@ -1404,7 +1585,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         return Ok(resp.with_status(400));
     }
 
-    let redirect_uri = format!("{}/oauth/callback", origin.trim_end_matches('/'));
+    let redirect_uri = format!("{}/oauth/callback", public_url_origin.trim_end_matches('/'));
     let oauth_res =
         match exchange_oauth_v2_code(&client_id, &client_secret, &code, &redirect_uri).await {
             Ok(r) => r,
@@ -1574,8 +1755,8 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         let command = slack_command(env);
         let admin_csv = admin_user_ids_raw(env);
         let doctor_flags = build_home_doctor_flags(env, &updated_state, Some("oauth_d1"));
-        let origin_bg = origin.clone();
-        let key_bg = encryption_key;
+        let origin_bg = public_url_origin;
+        let key_bg = signing_key;
         ctx.wait_until(async move {
             let is_admin =
                 resolve_is_admin_csv(admin_csv.as_deref(), Some(&new_token), &user_id).await;
@@ -1714,6 +1895,7 @@ async fn refresh_app_home(
                     .or(state.team_id.as_deref()),
                 state.app_id.as_deref(),
             ),
+            weak_encryption_key: opts.doctor_flags.weak_encryption_key,
         })
     } else {
         None
@@ -1843,7 +2025,8 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                 };
             let doctor_flags =
                 build_home_doctor_flags(env, &app_state, Some(token_source.as_str()));
-            let origin = request_origin(req);
+            let origin = effective_origin(req, env);
+            let signing_key = admin_signing_key(env, &encryption_key);
             let command = slack_command(env);
             let admin_csv = admin_user_ids_raw(env);
             let admin_restricted = admin_csv.is_some();
@@ -1880,7 +2063,7 @@ async fn handle_events(req: &mut Request, env: &Env, ctx: &Context) -> Result<Re
                             .await;
                             let notice = build_upgrade_notice_if_admin(
                                 &origin,
-                                &encryption_key,
+                                &signing_key,
                                 &effective_state,
                                 &team_id,
                                 &user_id,
@@ -2001,7 +2184,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     };
 
     let now = now_unix_secs();
-    let origin = request_origin(req);
+    let origin = effective_origin(req, env);
     let admin_csv = admin_user_ids_raw(env);
     let admin_restricted = admin_csv.is_some();
     let prefill = if cmd.text.trim().is_empty() {
@@ -2169,7 +2352,30 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
         0,
         0,
     );
-    match open_modal(&bot_token, &cmd.trigger_id, &modal).await {
+    let mut modal_bot_token = bot_token;
+    let mut modal_doctor_flags = doctor_flags;
+    let open_res = match open_modal(&modal_bot_token, &cmd.trigger_id, &modal).await {
+        Err(err) if is_token_disconnected_error(&err.code) => {
+            if let Some(fb) = fallback_static_bot_token(env, token_source, &modal_bot_token) {
+                log_warn(
+                    "oauth_bot_token_fallback_to_secret",
+                    json!({ "code": err.code }),
+                );
+                let fb_res = open_modal(&fb, &cmd.trigger_id, &modal).await;
+                if fb_res.is_ok() {
+                    modal_bot_token = fb;
+                    modal_doctor_flags.token_source = Some("worker_secret");
+                }
+                fb_res
+            } else {
+                Err(err)
+            }
+        }
+        other => other,
+    };
+    let bot_token = modal_bot_token;
+    let doctor_flags = modal_doctor_flags;
+    match open_res {
         Ok(oauth_scopes) => {
             if let Some(db) = db_opt {
                 let state = app_state;
@@ -2300,7 +2506,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
         Ok(p) => p,
         Err(_) => return Response::error("Bad Request", 400),
     };
-    let origin = request_origin(req);
+    let origin = effective_origin(req, env);
     let db_opt = env.d1("DB").ok();
     let admin_csv = admin_user_ids_raw(env);
     let admin_restricted = admin_csv.is_some();
@@ -2413,9 +2619,10 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                 if let Some((bot_token, token_source, state)) = bot_ctx {
                     let doctor_flags =
                         build_home_doctor_flags(env, &state, Some(token_source.as_str()));
+                    let signing_key = admin_signing_key(env, &encryption_key);
                     let upgrade_notice = build_upgrade_notice_if_admin(
                         &origin,
-                        &encryption_key,
+                        &signing_key,
                         &state,
                         &team.id,
                         &user.id,
@@ -2882,7 +3089,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                                         )
                                     }
                                     Ok(Some(row)) => {
-                                        match decrypt_v1(
+                                        match decrypt_v1_with_fallback(
+                                            env,
                                             &row.ciphertext,
                                             &secret_id,
                                             &encryption_key,
@@ -3385,16 +3593,39 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     return Response::empty();
                 };
                 let mut state = app_state;
+                let mut doctor_flags = doctor_flags;
+                let fallback_tok = fallback_static_bot_token(env, token_source, &bot_token);
                 let command = slack_command(env);
                 let user_id = user.id;
                 let team_id = team.id;
                 ctx.wait_until(async move {
+                    let mut active_bot_token = bot_token;
                     let mut custom_icon_set = None;
-                    let live_auth_ok = match auth_test(&bot_token).await {
+                    let first_auth = auth_test(&active_bot_token).await;
+                    let auth_res = match first_auth {
+                        Err(err) if is_token_disconnected_error(&err.code) => {
+                            if let Some(fb) = fallback_tok {
+                                log_warn(
+                                    "oauth_bot_token_fallback_to_secret",
+                                    json!({ "code": err.code }),
+                                );
+                                let fb_res = auth_test(&fb).await;
+                                if fb_res.is_ok() {
+                                    active_bot_token = fb;
+                                    doctor_flags.token_source = Some("worker_secret");
+                                }
+                                fb_res
+                            } else {
+                                Err(err)
+                            }
+                        }
+                        other => other,
+                    };
+                    let live_auth_ok = match auth_res {
                         Ok(res) => {
                             let mut discovered_app_id = None;
                             if let Some(ref bot_id) = res.bot_id {
-                                if let Ok(info) = get_bot_info(&bot_token, bot_id).await {
+                                if let Ok(info) = get_bot_info(&active_bot_token, bot_id).await {
                                     custom_icon_set = info
                                         .icon_url
                                         .as_deref()
@@ -3462,7 +3693,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     refresh_app_home(
                         &db,
                         &state,
-                        &bot_token,
+                        &active_bot_token,
                         &user_id,
                         HomeRefreshOptions {
                             origin: &origin,
@@ -3849,7 +4080,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
 
         let url = format!(
             "{}/s#{secret_id}",
-            request_origin(req).trim_end_matches('/')
+            effective_origin(req, env).trim_end_matches('/')
         );
         return no_store_json_status(
             201,
@@ -3862,36 +4093,71 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         );
     }
 
-    let (bot_token, _, _) = match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
-        Ok(ctx_vals) => ctx_vals,
-        Err(missing) => {
-            log_warn("api_unconfigured", json!({ "missing": missing }));
-            return json_status(
-                503,
-                &json!({
-                    "ok": false,
-                    "error": "worker_unconfigured",
-                    "missing_secrets": missing,
-                }),
-            );
-        }
-    };
+    let (mut bot_token, mut token_source, _) =
+        match resolve_bot_context(env, db_opt.as_ref(), &encryption_key).await {
+            Ok(ctx_vals) => ctx_vals,
+            Err(missing) => {
+                log_warn("api_unconfigured", json!({ "missing": missing }));
+                return json_status(
+                    503,
+                    &json!({
+                        "ok": false,
+                        "error": "worker_unconfigured",
+                        "missing_secrets": missing,
+                    }),
+                );
+            }
+        };
 
     let target_channel = match validated.target {
         DeliveryTarget::WebLink => unreachable!("handled above"),
         DeliveryTarget::Channel(channel_id) => channel_id,
-        DeliveryTarget::User(user_id) => match open_dm_channel(&bot_token, &user_id).await {
-            Ok(dm_id) => dm_id,
-            Err(err) => {
-                log_error(
-                    "api_open_dm_failed",
-                    json!({ "token_id": token.token_id, "error": err.to_string() }),
-                );
-                return map_slack_api_error(&err);
+        DeliveryTarget::User(user_id) => {
+            let res = match open_dm_channel(&bot_token, &user_id).await {
+                Err(err) if is_token_disconnected_error(&err.code) => {
+                    if let Some(fb) = fallback_static_bot_token(env, token_source, &bot_token) {
+                        log_warn(
+                            "oauth_bot_token_fallback_to_secret",
+                            json!({ "code": err.code }),
+                        );
+                        bot_token = fb;
+                        token_source = TokenSource::WorkerSecret;
+                        open_dm_channel(&bot_token, &user_id).await
+                    } else {
+                        Err(err)
+                    }
+                }
+                other => other,
+            };
+            match res {
+                Ok(dm_id) => dm_id,
+                Err(err) => {
+                    log_error(
+                        "api_open_dm_failed",
+                        json!({ "token_id": token.token_id, "error": err.to_string() }),
+                    );
+                    return map_slack_api_error(&err);
+                }
             }
-        },
+        }
         DeliveryTarget::Email(email) => {
-            let user_id = match lookup_user_by_email(&bot_token, &email).await {
+            let lookup_res = match lookup_user_by_email(&bot_token, &email).await {
+                Err(err) if is_token_disconnected_error(&err.code) => {
+                    if let Some(fb) = fallback_static_bot_token(env, token_source, &bot_token) {
+                        log_warn(
+                            "oauth_bot_token_fallback_to_secret",
+                            json!({ "code": err.code }),
+                        );
+                        bot_token = fb;
+                        token_source = TokenSource::WorkerSecret;
+                        lookup_user_by_email(&bot_token, &email).await
+                    } else {
+                        Err(err)
+                    }
+                }
+                other => other,
+            };
+            let user_id = match lookup_res {
                 Ok(uid) => uid,
                 Err(err) => {
                     log_error(
@@ -3965,7 +4231,21 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         validated.expires_at,
     );
 
-    match post_chat_message(&bot_token, &message).await {
+    let post_res = match post_chat_message(&bot_token, &message).await {
+        Err(err) if is_token_disconnected_error(&err.code) => {
+            if let Some(fb) = fallback_static_bot_token(env, token_source, &bot_token) {
+                log_warn(
+                    "oauth_bot_token_fallback_to_secret",
+                    json!({ "code": err.code }),
+                );
+                post_chat_message(&fb, &message).await
+            } else {
+                Err(err)
+            }
+        }
+        other => other,
+    };
+    match post_res {
         Ok((posted_channel, ts)) => json_status(
             201,
             &json!({
@@ -4171,7 +4451,8 @@ async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -
         return no_store_json_status(404, &json!({ "ok": false, "error": "secret_expired" }));
     }
 
-    let plaintext = match decrypt_v1(&row.ciphertext, secret_id, &encryption_key) {
+    let plaintext = match decrypt_v1_with_fallback(env, &row.ciphertext, secret_id, &encryption_key)
+    {
         Ok(p) => p,
         Err(err) => {
             log_error(

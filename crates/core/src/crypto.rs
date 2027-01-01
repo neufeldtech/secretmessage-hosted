@@ -13,6 +13,7 @@ pub const API_TOKEN_RANDOM_LEN: usize = 32;
 pub const NONCE_LEN: usize = 12;
 pub const MAX_SECRET_CHARS: usize = 10_000;
 pub const MIN_PEPPER_LEN: usize = 16;
+pub const RECOMMENDED_PEPPER_LEN: usize = 32;
 
 const CIPHERTEXT_PREFIX_V1: &str = "v1:";
 const TOKEN_CIPHERTEXT_PREFIX_V1: &str = "t1:";

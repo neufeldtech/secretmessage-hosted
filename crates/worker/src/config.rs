@@ -1,4 +1,6 @@
-use secretmessage_core::{normalize_command, MIN_PEPPER_LEN};
+use secretmessage_core::{
+    normalize_command, normalize_public_origin, MIN_PEPPER_LEN, RECOMMENDED_PEPPER_LEN,
+};
 use serde::Serialize;
 use worker::js_sys::{self, Function, Reflect, Uint8Array};
 use worker::wasm_bindgen::JsCast;
@@ -30,6 +32,33 @@ pub fn allowed_team_id(env: &Env) -> Option<String> {
         .ok()
         .map(|v| v.to_string().trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+pub fn public_origin(env: &Env) -> Option<String> {
+    let raw = env.var("PUBLIC_ORIGIN").ok().map(|v| v.to_string());
+    normalize_public_origin(raw.as_deref())
+}
+
+pub fn previous_encryption_key(env: &Env) -> Option<String> {
+    env.secret("APP_ENCRYPTION_KEY_PREV")
+        .ok()
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| s.len() >= MIN_PEPPER_LEN)
+}
+
+pub fn admin_signing_key(env: &Env, encryption_key: &str) -> String {
+    env.secret("ADMIN_SIGNING_KEY")
+        .ok()
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| s.len() >= MIN_PEPPER_LEN)
+        .unwrap_or_else(|| encryption_key.to_string())
+}
+
+pub fn encryption_key_is_strong(env: &Env) -> bool {
+    env.secret(SECRET_PEPPER)
+        .ok()
+        .map(|s| s.to_string().trim().len() >= RECOMMENDED_PEPPER_LEN)
+        .unwrap_or(false)
 }
 
 pub fn slack_client_id(env: &Env) -> Option<String> {

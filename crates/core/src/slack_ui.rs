@@ -113,6 +113,7 @@ pub struct AppHomeDoctorSummary {
     pub custom_icon_set: Option<bool>,
     pub logo_download_url: String,
     pub display_settings_url: String,
+    pub weak_encryption_key: bool,
 }
 
 /// Safe per-section limit beneath Slack's 3,000-character Block Kit `section.text` ceiling.
@@ -691,13 +692,9 @@ pub fn build_api_token_created_modal(
             "type": "plain_text",
             "text": "API Token Created"
         },
-        "submit": {
-            "type": "plain_text",
-            "text": "Done"
-        },
         "close": {
             "type": "plain_text",
-            "text": "Close"
+            "text": "Done"
         },
         "blocks": [
             {
@@ -708,22 +705,19 @@ pub fn build_api_token_created_modal(
                 }
             },
             {
-                "type": "input",
+                "type": "section",
                 "block_id": API_TOKEN_VALUE_BLOCK_ID,
-                "optional": false,
-                "label": {
-                    "type": "plain_text",
-                    "text": "Bearer token (copy now)"
-                },
-                "hint": {
-                    "type": "plain_text",
-                    "text": "Tap to select all and copy. Tap Done or Close once saved."
-                },
-                "element": {
-                    "type": "plain_text_input",
-                    "action_id": API_TOKEN_VALUE_ACTION_ID,
-                    "initial_value": raw_token
+                "text": {
+                    "type": "mrkdwn",
+                    "text": format!("*Bearer token (copy now)*\n```{raw_token}```")
                 }
+            },
+            {
+                "type": "context",
+                "elements": [{
+                    "type": "mrkdwn",
+                    "text": "Select and copy the token above. Tap Done once saved — closing does not re-send the token. For high-privilege integrations, prefer `./scripts/api-token.sh` so raw tokens never traverse Slack."
+                }]
             },
             {
                 "type": "context",
@@ -1009,6 +1003,11 @@ pub fn build_app_home_view(
             }
             None => "• *App icon:* Not checked yet (tap Run Doctor)",
         };
+        let key_line = if doc.weak_encryption_key {
+            "\n• *Encryption key:* :warning: Shorter than 32 bytes — rotate to a 32-byte random key (`openssl rand -base64 32`) using `APP_ENCRYPTION_KEY_PREV`"
+        } else {
+            ""
+        };
 
         blocks.push(json!({ "type": "divider" }));
         blocks.push(json!({
@@ -1016,7 +1015,7 @@ pub fn build_app_home_view(
             "text": {
                 "type": "mrkdwn",
                 "text": format!(
-                    "*App health (Doctor)*\n{version_line}\n{scopes_line}\n{events_line}{home_line}\n{icon_line}\n• *Bot token:* {token_label}{auth_suffix}\n• *Hardening:* {team_label} · {admin_label} · {phone_label}"
+                    "*App health (Doctor)*\n{version_line}\n{scopes_line}\n{events_line}{home_line}\n{icon_line}\n• *Bot token:* {token_label}{auth_suffix}\n• *Hardening:* {team_label} · {admin_label} · {phone_label}{key_line}"
                 )
             },
             "accessory": {
@@ -1848,6 +1847,7 @@ mod tests {
             logo_download_url: "https://example.workers.dev/logo.png?download=1".to_string(),
             display_settings_url: "https://app.slack.com/app-settings/T123/A123/general"
                 .to_string(),
+            weak_encryption_key: false,
         };
         let admin_home = build_app_home_view(
             &prefs,
@@ -1882,6 +1882,7 @@ mod tests {
         assert!(admin_serialized.contains(ACTION_OPEN_APP_SETTINGS));
 
         doctor.custom_icon_set = Some(true);
+        doctor.weak_encryption_key = true;
         let custom_icon_home = build_app_home_view(
             &prefs,
             &links,
@@ -1898,6 +1899,7 @@ mod tests {
         );
         let custom_serialized = serde_json::to_string(&custom_icon_home["blocks"]).unwrap();
         assert!(custom_serialized.contains("Custom logo uploaded"));
+        assert!(custom_serialized.contains("Shorter than 32 bytes"));
         assert!(!custom_serialized.contains(ACTION_OPEN_LOGO_DOWNLOAD));
         assert!(!custom_serialized.contains(ACTION_OPEN_APP_SETTINGS));
     }
@@ -1970,15 +1972,22 @@ mod tests {
                 .count()
                 <= 24
         );
-        assert!(created_modal.get("submit").is_some());
+        assert!(created_modal.get("submit").is_none());
+        assert_eq!(created_modal["close"]["text"], "Done");
+        assert_eq!(created_modal["blocks"][1]["type"], "section");
         assert_eq!(
             created_modal["blocks"][1]["block_id"],
             API_TOKEN_VALUE_BLOCK_ID
         );
-        assert_eq!(
-            created_modal["blocks"][1]["element"]["initial_value"],
-            "sm_raw_example_value"
-        );
+        assert!(created_modal["blocks"][1]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sm_raw_example_value"));
+        assert!(created_modal["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["type"] != "input"));
         let created_json = serde_json::to_string(&created_modal).unwrap();
         assert!(created_json.contains("&lt;!here&gt;"));
         assert!(created_json.contains("∗key∗"));

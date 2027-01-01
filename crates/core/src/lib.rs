@@ -18,7 +18,8 @@ pub use crypto::{
     api_token_prefix, decrypt_token_v1, decrypt_v1, encode_api_token, encode_api_token_id,
     encode_secret_id, encrypt_token_v1, encrypt_v1, hash_api_token, hash_secret_id, CryptoError,
     API_TOKEN_ID_RANDOM_LEN, API_TOKEN_RANDOM_LEN, MAX_SECRET_CHARS, MIN_PEPPER_LEN, NONCE_LEN,
-    SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH,
+    RECOMMENDED_PEPPER_LEN, SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT,
+    TOKEN_PURPOSE_SLACK_CONFIG_REFRESH,
 };
 pub use expiry::{
     default_expiry, default_modal_expiry, modal_expiry_after, validate_expiry_timestamp,
@@ -26,8 +27,8 @@ pub use expiry::{
     PRESET_30D_SECS, PRESET_4H_SECS, PRESET_7D_SECS,
 };
 pub use manifest::{
-    build_manifest_deep_link, normalize_command, render_slack_manifest_json,
-    render_slack_manifest_yaml,
+    build_manifest_deep_link, normalize_command, normalize_public_origin,
+    render_slack_manifest_json, render_slack_manifest_yaml,
 };
 pub use preferences::{
     expiry_preset_secs, normalize_delivery, normalize_expiry_preset, UserPreferences,

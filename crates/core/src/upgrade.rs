@@ -1,3 +1,4 @@
+use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
@@ -15,6 +16,8 @@ pub const REQUIRED_BOT_SCOPES: &[&str] = &[
 pub const UPGRADE_TOKEN_TTL_SECS: i64 = 1_800;
 pub const UPGRADE_HANDOFF_TTL_SECS: i64 = 300;
 pub const OAUTH_STATE_TTL_SECS: i64 = 600;
+
+const SIGNING_HKDF_SALT: &[u8] = b"secretmessage:v1:signing";
 
 const UPGRADE_TOKEN_DOMAIN: &[u8] = b"secretmessage:v1:upgrade_token:";
 const UPGRADE_HANDOFF_DOMAIN: &[u8] = b"secretmessage:v1:upgrade_handoff:";
@@ -201,24 +204,35 @@ fn is_valid_token_claim_id(raw: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn hmac_hex(pepper: &str, domain: &[u8], payload: &str) -> Option<String> {
-    if pepper.is_empty() {
+fn derive_signing_key(secret: &str, domain: &[u8]) -> Option<[u8; 32]> {
+    if secret.is_empty() || domain.is_empty() {
         return None;
     }
-    let mut mac = HmacSha256::new_from_slice(pepper.as_bytes()).ok()?;
+    let hk = Hkdf::<Sha256>::new(Some(SIGNING_HKDF_SALT), secret.as_bytes());
+    let mut okm = [0u8; 32];
+    hk.expand(domain, &mut okm).ok()?;
+    Some(okm)
+}
+
+fn hmac_hex(pepper: &str, domain: &[u8], payload: &str) -> Option<String> {
+    let key = derive_signing_key(pepper, domain)?;
+    let mut mac = HmacSha256::new_from_slice(&key).ok()?;
     mac.update(domain);
     mac.update(payload.as_bytes());
     Some(hex::encode(mac.finalize().into_bytes()))
 }
 
 fn verify_hmac_hex(pepper: &str, domain: &[u8], payload: &str, sig_hex: &str) -> bool {
-    if pepper.is_empty() || sig_hex.len() != 64 {
+    if sig_hex.len() != 64 {
         return false;
     }
+    let Some(key) = derive_signing_key(pepper, domain) else {
+        return false;
+    };
     let Ok(expected) = hex::decode(sig_hex) else {
         return false;
     };
-    let Ok(mut mac) = HmacSha256::new_from_slice(pepper.as_bytes()) else {
+    let Ok(mut mac) = HmacSha256::new_from_slice(&key) else {
         return false;
     };
     mac.update(domain);

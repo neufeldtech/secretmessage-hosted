@@ -19,6 +19,7 @@ pub struct HomePageModel<'a> {
     pub oauth_configured: bool,
     pub manifest_sync_configured: bool,
     pub admin_session: bool,
+    pub weak_encryption_key: bool,
     pub live_checked: bool,
     pub live_auth_ok: Option<bool>,
     pub latest_release: Option<&'a str>,
@@ -232,6 +233,11 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
             r#"<li class="muted"><strong>App icon:</strong> Slack manifests can't set an icon automatically — <a href="/logo.png?download=1">Download Logo PNG</a> · run Doctor Check to verify</li>"#
         }
     };
+    let key_line = if model.weak_encryption_key {
+        r#"<li class="warn"><strong>Encryption key:</strong> Shorter than 32 bytes — rotate to a 32-byte random key (<code>openssl rand -base64 32</code>) using <code>APP_ENCRYPTION_KEY_PREV</code></li>"#
+    } else {
+        ""
+    };
 
     let team_label = if model.team_pinned {
         r#"<span class="ok">pinned</span>"#
@@ -325,6 +331,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         {scopes_line}
         {home_events_line}
         {icon_line}
+        {key_line}
         <li><strong>Workspace hardening:</strong> <code>ALLOWED_TEAM_ID</code> {team_label} · <code>ADMIN_USER_IDS</code> {admin_label}</li>
         <li><strong>Mobile upgrades:</strong> {upgrade_mode}</li>
       </ul>
@@ -640,6 +647,7 @@ fn map_upgrade_error(code: &str) -> &'static str {
         "missing_app_id" => "App ID has not been detected yet. Run /secret once in Slack, then refresh this page.",
         "sync_not_configured" => "Manifest Auto-Sync is not configured (SLACK_CONFIG_REFRESH_TOKEN missing). Use copy-paste below.",
         "rotate_failed" => "Could not rotate the Slack App Configuration token. Check SLACK_CONFIG_REFRESH_TOKEN or use copy-paste below.",
+        "rotate_conflict" => "Another manifest sync ran concurrently. Refresh this page and retry if needed.",
         "invalid_manifest" => "Slack rejected the manifest payload. Please copy and paste the YAML below to see Slack's validation message.",
         "manifest_update_failed" => "Slack returned an error updating the app manifest. Use copy-paste below or retry.",
         "db_error" => "Could not access D1 storage. Please retry in a moment.",
@@ -940,6 +948,21 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
       }} catch (_e) {{}}
       window.location.replace("/upgrade?err=invalid_link");
       return;
+    }}
+    for (const form of document.querySelectorAll('form[method="POST"]')) {{
+      let submitting = false;
+      form.addEventListener("submit", (e) => {{
+        if (submitting) {{
+          e.preventDefault();
+          return;
+        }}
+        submitting = true;
+        setTimeout(() => {{
+          for (const b of form.querySelectorAll('button[type="submit"]')) {{
+            b.disabled = true;
+          }}
+        }}, 0);
+      }});
     }}
     const btn = document.getElementById("copy-manifest-btn");
     const yamlEl = document.getElementById("manifest-yaml");

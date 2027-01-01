@@ -1,5 +1,36 @@
 use crate::upgrade::REQUIRED_BOT_SCOPES;
 use serde_json::{json, Value};
+use url::Url;
+
+/// Validates and normalizes an optional `PUBLIC_ORIGIN` Worker var (`https://host[:port]`
+/// or `http://localhost|127.0.0.1|[::1][:port]`, with no credentials, path, query, or fragment).
+pub fn normalize_public_origin(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    if parsed.path() != "/" && !parsed.path().is_empty() {
+        return None;
+    }
+    let is_local_http = parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if parsed.scheme() != "https" && !is_local_http {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" {
+        None
+    } else {
+        Some(origin)
+    }
+}
 
 /// Normalizes a slash command name to always begin with `/` (defaulting to `/secret`).
 pub fn normalize_command(raw: Option<&str>) -> String {
@@ -139,6 +170,42 @@ fn percent_encode_unreserved(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_public_origin_strictly() {
+        assert_eq!(
+            normalize_public_origin(Some("https://secret.example.com/")).as_deref(),
+            Some("https://secret.example.com")
+        );
+        assert_eq!(
+            normalize_public_origin(Some("  https://secret.example.com:8443  ")).as_deref(),
+            Some("https://secret.example.com:8443")
+        );
+        assert_eq!(
+            normalize_public_origin(Some("http://localhost:8787")).as_deref(),
+            Some("http://localhost:8787")
+        );
+        assert_eq!(
+            normalize_public_origin(Some("http://127.0.0.1:8787")).as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
+        assert_eq!(normalize_public_origin(None), None);
+        assert_eq!(normalize_public_origin(Some("   ")), None);
+        assert_eq!(normalize_public_origin(Some("http://example.com")), None);
+        assert_eq!(
+            normalize_public_origin(Some("https://user:pass@example.com")),
+            None
+        );
+        assert_eq!(
+            normalize_public_origin(Some("https://example.com/path")),
+            None
+        );
+        assert_eq!(
+            normalize_public_origin(Some("https://example.com?a=1")),
+            None
+        );
+        assert_eq!(normalize_public_origin(Some("javascript:alert(1)")), None);
+    }
 
     #[test]
     fn normalizes_command_names() {
