@@ -59,7 +59,7 @@
 
 ## Features
 
-- **Burn-on-read Slack envelopes:** Type `/secret` in any channel or DM; recipients reveal the secret once in a private ephemeral message (`plain_text`, chunked up to 10,000 chars) while the envelope and D1 record are atomically deleted.
+- **Burn-on-read Slack envelopes:** Type `/secret` in any channel or DM; Slack's composer modal accepts up to **3,000 characters** (Slack's platform limit), while inline instant-send (`/secret <text>` in instant mode), the REST API, and chunked ephemeral reveals (`plain_text`) support up to **10,000 characters**. The envelope and D1 record are atomically deleted after 1 view.
 - **Bot-safe external one-time links (`/s`):** Share secrets with contractors, clients, or guests outside Slack — the key stays in the URL `#fragment` (never logged or sent on `GET /s`), requires an explicit **Reveal Secret** click so link unfurlers and email scanners never burn it, and supports **DM-on-open alerts** plus instant revocation.
 - **Personal defaults in Slack App Home:** Every teammate configures their own inline `/secret <text>` mode (pre-filled composer vs. instant send), default expiry (`4h` / `1d` / `7d` / `14d` / `30d`), and default delivery mode, and can view or revoke their unopened external links.
 - **Per-vendor REST API for CI/CD:** Create independently revocable, expiring, target-scoped Bearer tokens (in Slack or via CLI) so GitHub Actions, PagerDuty, or scripts can deliver burn-on-read secrets to Slack channels, user DMs, emails, or external links.
@@ -174,7 +174,7 @@ Once `./scripts/doctor.sh` passes:
 
 ## REST API for CI/CD
 
-Manage independently revocable bearer tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) — either directly in Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, showing the raw `sm_...` token once in a read-only section modal so Slack never echoes it back) or via the CLI ([`scripts/api-token.sh`](scripts/api-token.sh)).
+Manage independently revocable bearer tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) — either directly in Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, showing the raw `sm_...` token once in a read-only section modal so Slack never echoes it back) or via the CLI ([`scripts/api-token.sh`](scripts/api-token.sh)). Admins can also open **📖 API Usage** anytime inside Slack (**App Home** or `/secret` → **⚙️ Settings**) to copy complete examples without creating a new token.
 
 Tokens support optional expiration (`--expires-in-days 1..3650`; Slack UI defaults to 90 days) and least-privilege delivery scoping (`--modes channel,user,email,link` and `--targets C0123ABCD,#ops-alerts,user@example.com`).
 
@@ -182,16 +182,42 @@ Tokens support optional expiration (`--expires-in-days 1..3650`; Slack UI defaul
 ./scripts/api-token.sh create --name "GitHub Actions" --expires-in-days 90 --modes channel --targets C0123ABCD
 ./scripts/api-token.sh list
 ./scripts/api-token.sh revoke "GitHub Actions"
-
-curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
-  -H "Authorization: Bearer sm_..." \
-  -H "Content-Type: application/json" \
-  -d '{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD","expires_in_seconds":3600}'
 ```
 
-- **Targets:** Pass exactly one of `channel` (ID `C...`/`G...` recommended — immutable and reliable for private channels; lowercase names like `#ops-alerts` are also accepted), `user` (`U...`/`W...`), `email`, or `"link": true` (returns a bot-safe external URL `https://<worker>/s#<secret_id>`).
-- **Attribution:** Delivered Slack envelopes always show the token's registered `name` from D1 (non-spoofable).
-- **Expiry & revocation:** Optional `label`, `expires_in_seconds`, or `expires_at` (up to 30 days; default 7 days). Call `DELETE /api/v1/secrets/<id_hash>` with the same token to revoke an unopened secret.
+### Delivery examples (`POST /api/v1/secrets`)
+
+Every request requires `Authorization: Bearer sm_...`, `Content-Type: application/json`, a `secret` (up to **10,000 characters**), and **exactly one** target:
+
+```bash
+# 1. Slack channel (ID C.../G... recommended for private channels; lowercase #name also works)
+curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
+  -H "Authorization: Bearer sm_..." -H "Content-Type: application/json" \
+  -d '{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD","expires_in_seconds":3600}'
+
+# 2. Slack user DM (U.../W...)
+curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
+  -H "Authorization: Bearer sm_..." -H "Content-Type: application/json" \
+  -d '{"secret":"temp-password","user":"U0123ABCD"}'
+
+# 3. Slack user by email lookup
+curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
+  -H "Authorization: Bearer sm_..." -H "Content-Type: application/json" \
+  -d '{"secret":"temp-password","email":"alex@example.com"}'
+
+# 4. Bot-safe external one-time web link (returns url with #fragment key)
+curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
+  -H "Authorization: Bearer sm_..." -H "Content-Type: application/json" \
+  -d '{"secret":"temp-password","label":"Contractor key","link":true}'
+```
+
+- **Responses:** Returns HTTP `201` with `{"ok":true,"id_hash":"...","channel":"...","ts":"...","expires_at":...}` for Slack deliveries, or `{"ok":true,"id_hash":"...","url":"https://<worker>/s#<secret_id>","expires_at":...}` for web links.
+- **Optional fields & lenient JSON:** Optional `label` (max 140 chars, never put secret data here), `expires_in_seconds`, or `expires_at` (Unix seconds, up to 30 days; default 7 days). Stringified booleans and integers such as `"link": "true"` and `"expires_in_seconds": "3600"` are also accepted.
+- **Attribution & rate limits:** Delivered Slack envelopes always show the token's registered `name` from D1 (non-spoofable). Requests are rate-limited to **60 req / 60s** per IP and per token.
+- **Revocation:** Revoke an unopened secret created by the same token with `DELETE`:
+  ```bash
+  curl -X DELETE https://<your-worker>.workers.dev/api/v1/secrets/<id_hash> \
+    -H "Authorization: Bearer sm_..."
+  ```
 
 ---
 

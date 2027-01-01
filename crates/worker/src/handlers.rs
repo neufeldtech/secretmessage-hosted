@@ -32,23 +32,24 @@ use secretmessage_core::slack_ui::{
     SECRET_LABEL_BLOCK_ID, SECRET_TEXT_ACTION_ID, SECRET_TEXT_BLOCK_ID,
 };
 use secretmessage_core::{
-    api_token_prefix, build_api_secret_chat_message, build_api_token_created_modal,
-    build_api_tokens_modal, build_app_home_view, build_create_api_token_modal,
-    build_create_secret_modal, build_delete_original, build_error_ephemeral,
-    build_modal_validation_errors, build_modal_view_update_response, build_oauth_authorize_url,
-    build_preferences_modal, build_revealed_secret_ephemeral, build_revoked_ephemeral,
-    build_secret_envelope, build_token_reconnect_ephemeral, build_web_link_ephemeral,
-    build_web_opened_notification, check_admin_allowlist, classify_slack_bot_icon_url,
-    decrypt_token_v1, decrypt_v1, default_expiry, derive_upgrade_csrf_token, encode_api_token,
-    encode_api_token_id, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
-    expiry_preset_secs, extract_bearer_token, extract_cookie, extract_interaction_payload,
-    format_api_token_scope_summary, has_dm_alert_scopes, hash_api_token, hash_secret_id,
-    is_delivery_target_permitted, is_newer_version, is_same_origin_post, is_valid_api_token_id,
-    is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after,
-    normalize_allowed_modes, normalize_allowed_targets, normalize_expiry_preset,
-    normalize_scopes_csv, parse_api_token_expiry_days, parse_form_param, parse_scopes_csv,
-    parse_slack_event, parse_slash_command, render_slack_manifest_json, sign_oauth_state,
-    sign_upgrade_handoff_token, sign_upgrade_token, slack_app_general_url, validate_api_token_name,
+    api_token_prefix, build_api_docs_modal, build_api_secret_chat_message,
+    build_api_token_created_modal, build_api_tokens_modal, build_app_home_view,
+    build_create_api_token_modal, build_create_secret_modal, build_delete_original,
+    build_error_ephemeral, build_modal_validation_errors, build_modal_view_update_response,
+    build_oauth_authorize_url, build_preferences_modal, build_revealed_secret_ephemeral,
+    build_revoked_ephemeral, build_secret_envelope, build_token_reconnect_ephemeral,
+    build_web_link_ephemeral, build_web_opened_notification, check_admin_allowlist,
+    classify_slack_bot_icon_url, decrypt_token_v1, decrypt_v1, default_expiry,
+    derive_upgrade_csrf_token, encode_api_token, encode_api_token_id, encode_secret_id,
+    encrypt_token_v1, encrypt_v1, evaluate_upgrade, expiry_preset_secs, extract_bearer_token,
+    extract_cookie, extract_interaction_payload, format_api_token_scope_summary,
+    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_delivery_target_permitted,
+    is_newer_version, is_same_origin_post, is_valid_api_token_id, is_valid_id_hash,
+    is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after, normalize_allowed_modes,
+    normalize_allowed_targets, normalize_expiry_preset, normalize_scopes_csv,
+    parse_api_token_expiry_days, parse_form_param, parse_scopes_csv, parse_slack_event,
+    parse_slash_command, render_slack_manifest_json, sign_oauth_state, sign_upgrade_handoff_token,
+    sign_upgrade_token, slack_app_general_url, validate_api_token_name,
     validate_create_secret_request, validate_expiry_timestamp, validate_label,
     validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_csrf_token,
     verify_upgrade_handoff_token, verify_upgrade_token, AppHomeApiTokens, AppHomeDoctorSummary,
@@ -58,18 +59,18 @@ use secretmessage_core::{
     ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
     ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN,
     ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
-    ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_APP_SETTINGS, ACTION_OPEN_CREATE_API_TOKEN_MODAL,
-    ACTION_OPEN_LOGO_DOWNLOAD, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
-    ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
-    API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_EXPIRY_30D, API_TOKEN_EXPIRY_365D,
-    API_TOKEN_EXPIRY_90D, API_TOKEN_EXPIRY_ACTION_ID, API_TOKEN_EXPIRY_BLOCK_ID,
-    API_TOKEN_ID_RANDOM_LEN, API_TOKEN_MODES_ACTION_ID, API_TOKEN_MODES_ALL,
-    API_TOKEN_MODES_BLOCK_ID, API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID,
-    API_TOKEN_RANDOM_LEN, API_TOKEN_TARGETS_ACTION_ID, API_TOKEN_TARGETS_BLOCK_ID,
-    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS,
-    MODAL_CALLBACK_ID, NONCE_LEN, OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID,
-    REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT,
-    TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
+    ACTION_OPEN_API_DOCS_MODAL, ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_APP_SETTINGS,
+    ACTION_OPEN_CREATE_API_TOKEN_MODAL, ACTION_OPEN_LOGO_DOWNLOAD, ACTION_OPEN_PREFERENCES,
+    ACTION_OPEN_UPGRADE_URL, ACTION_READ_SECRET, ACTION_REVOKE_SECRET,
+    API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_EXPIRY_30D,
+    API_TOKEN_EXPIRY_365D, API_TOKEN_EXPIRY_90D, API_TOKEN_EXPIRY_ACTION_ID,
+    API_TOKEN_EXPIRY_BLOCK_ID, API_TOKEN_ID_RANDOM_LEN, API_TOKEN_MODES_ACTION_ID,
+    API_TOKEN_MODES_ALL, API_TOKEN_MODES_BLOCK_ID, API_TOKEN_NAME_ACTION_ID,
+    API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN, API_TOKEN_TARGETS_ACTION_ID,
+    API_TOKEN_TARGETS_BLOCK_ID, CREATE_API_TOKEN_MODAL_CALLBACK_ID, MAX_MODAL_INPUT_CHARS,
+    MAX_SECRET_CHARS, MAX_UI_API_TOKENS, MODAL_CALLBACK_ID, NONCE_LEN, OAUTH_STATE_TTL_SECS,
+    PREFERENCES_MODAL_CALLBACK_ID, REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN,
+    TOKEN_PURPOSE_SLACK_BOT, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
 };
 use serde_json::{json, Value};
 use worker::{Context, D1Database, Env, Method, Request, Response, Result};
@@ -2510,7 +2511,7 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
     if prefill.map(|s| s.chars().count()).unwrap_or(0) > MAX_MODAL_INPUT_CHARS {
         return Response::from_json(&build_error_ephemeral(
             ":warning: Secret too long",
-            "Secret messages are limited to 3,000 characters in Slack (up to 10,000 via the REST API).",
+            "Slack's modal is limited to 3,000 characters (up to 10,000 via instant send or the REST API).",
         ));
     }
 
@@ -2851,6 +2852,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     &endpoint,
                     expires_at,
                     scope_summary.as_deref(),
+                    allowed_modes.as_deref(),
+                    allowed_targets.as_deref(),
                 );
 
                 if let Some((bot_token, token_source, state)) = bot_ctx {
@@ -3548,6 +3551,32 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         "open_create_api_token_modal_failed",
                         json!({ "error": err.to_string() }),
                     );
+                }
+                return Response::empty();
+            }
+
+            if action.action_id == ACTION_OPEN_API_DOCS_MODAL {
+                let is_admin =
+                    resolve_is_admin_csv(admin_csv.as_deref(), Some(&bot_token), &user.id).await;
+                if !is_admin {
+                    return Response::empty();
+                }
+                let Some(trigger_id) = trigger_id.filter(|s| !s.is_empty()) else {
+                    return Response::empty();
+                };
+                let modal = build_api_docs_modal(&api_secrets_endpoint(&origin));
+                let res = if action.value.as_deref() == Some("push") {
+                    push_modal(&bot_token, &trigger_id, &modal)
+                        .await
+                        .map_err(|err| err.to_string())
+                } else {
+                    open_modal(&bot_token, &trigger_id, &modal)
+                        .await
+                        .map(|_| ())
+                        .map_err(|err| err.to_string())
+                };
+                if let Err(err) = res {
+                    log_error("open_api_docs_modal_failed", json!({ "error": err }));
                 }
                 return Response::empty();
             }
@@ -4294,7 +4323,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
                 &json!({
                     "ok": false,
                     "error": "invalid_json",
-                    "message": "Request body must be valid JSON containing 'secret' and one target.",
+                    "message": "Request body must be valid JSON containing 'secret' and one target ('channel', 'user', 'email', or 'link': true).",
                 }),
             );
         }

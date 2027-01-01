@@ -2,8 +2,10 @@ use crate::crypto::MAX_SECRET_CHARS;
 use crate::expiry::{
     default_expiry, validate_expiry_timestamp, ExpiryError, MAX_EXPIRY_DAYS, SECS_PER_DAY,
 };
+use serde::de::{self, Deserializer, Unexpected, Visitor};
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::fmt;
 use thiserror::Error;
 use url::Url;
 
@@ -22,6 +24,113 @@ pub enum DeliveryTarget {
     WebLink,
 }
 
+fn deserialize_opt_lenient_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptLenientBoolVisitor;
+
+    impl<'de> Visitor<'de> for OptLenientBoolVisitor {
+        type Value = Option<bool>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a boolean, 0/1, null, or string such as \"true\" or \"false\"")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match v {
+                0 => Ok(Some(false)),
+                1 => Ok(Some(true)),
+                _ => Err(de::Error::invalid_value(Unexpected::Unsigned(v), &self)),
+            }
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match v {
+                0 => Ok(Some(false)),
+                1 => Ok(Some(true)),
+                _ => Err(de::Error::invalid_value(Unexpected::Signed(v), &self)),
+            }
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "" => Ok(None),
+                "true" | "1" | "yes" => Ok(Some(true)),
+                "false" | "0" | "no" => Ok(Some(false)),
+                _ => Err(de::Error::invalid_value(Unexpected::Str(v), &self)),
+            }
+        }
+    }
+
+    deserializer.deserialize_any(OptLenientBoolVisitor)
+}
+
+fn deserialize_opt_lenient_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct OptLenientI64Visitor;
+
+    impl<'de> Visitor<'de> for OptLenientI64Visitor {
+        type Value = Option<i64>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an integer, integer string, or null")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            i64::try_from(v)
+                .map(Some)
+                .map_err(|_| de::Error::invalid_value(Unexpected::Unsigned(v), &self))
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed
+                .parse::<i64>()
+                .map(Some)
+                .map_err(|_| de::Error::invalid_value(Unexpected::Str(v), &self))
+        }
+    }
+
+    deserializer.deserialize_any(OptLenientI64Visitor)
+}
+
 /// Request body accepted by `POST /api/v1/secrets`.
 ///
 /// Sender attribution is always derived from the authenticated API token name
@@ -37,11 +146,11 @@ pub struct CreateSecretRequest {
     pub user: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_lenient_bool")]
     pub link: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_lenient_i64")]
     pub expires_in_seconds: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_lenient_i64")]
     pub expires_at: Option<i64>,
 }
 
@@ -918,5 +1027,96 @@ mod tests {
                 .as_deref(),
             Some("Modes: channel · Targets: #a, #b, #c (+2 more)")
         );
+    }
+
+    #[test]
+    fn deserializes_lenient_link_and_expiry_fields() {
+        let parse = |json: &str| serde_json::from_str::<CreateSecretRequest>(json);
+
+        // Omitted / null / native bool
+        assert_eq!(parse(r#"{"secret":"x"}"#).unwrap().link, None);
+        assert_eq!(parse(r#"{"secret":"x","link":null}"#).unwrap().link, None);
+        assert_eq!(
+            parse(r#"{"secret":"x","link":true}"#).unwrap().link,
+            Some(true)
+        );
+        assert_eq!(
+            parse(r#"{"secret":"x","link":false}"#).unwrap().link,
+            Some(false)
+        );
+
+        // Lenient truthy values
+        for raw in [
+            r#"{"secret":"x","link":"true"}"#,
+            r#"{"secret":"x","link":" TRUE "}"#,
+            r#"{"secret":"x","link":"yes"}"#,
+            r#"{"secret":"x","link":"1"}"#,
+            r#"{"secret":"x","link":1}"#,
+        ] {
+            assert_eq!(parse(raw).unwrap().link, Some(true), "raw={raw}");
+        }
+
+        // Lenient falsy values
+        for raw in [
+            r#"{"secret":"x","link":"false"}"#,
+            r#"{"secret":"x","link":"NO"}"#,
+            r#"{"secret":"x","link":"0"}"#,
+            r#"{"secret":"x","link":0}"#,
+        ] {
+            assert_eq!(parse(raw).unwrap().link, Some(false), "raw={raw}");
+        }
+
+        // Empty string treated as None
+        assert_eq!(parse(r#"{"secret":"x","link":""}"#).unwrap().link, None);
+
+        // Invalid link values fail deserialization
+        for bad in [
+            r#"{"secret":"x","link":"maybe"}"#,
+            r#"{"secret":"x","link":2}"#,
+            r#"{"secret":"x","link":[]}"#,
+        ] {
+            assert!(parse(bad).is_err(), "expected error for {bad}");
+        }
+
+        // Lenient integer fields
+        assert_eq!(
+            parse(r#"{"secret":"x","expires_in_seconds":"3600"}"#)
+                .unwrap()
+                .expires_in_seconds,
+            Some(3600)
+        );
+        assert_eq!(
+            parse(r#"{"secret":"x","expires_in_seconds":" 60 "}"#)
+                .unwrap()
+                .expires_in_seconds,
+            Some(60)
+        );
+        assert_eq!(
+            parse(r#"{"secret":"x","expires_in_seconds":""}"#)
+                .unwrap()
+                .expires_in_seconds,
+            None
+        );
+        assert_eq!(
+            parse(r#"{"secret":"x","expires_at":"1798679600"}"#)
+                .unwrap()
+                .expires_at,
+            Some(1_798_679_600)
+        );
+
+        for bad in [
+            r#"{"secret":"x","expires_in_seconds":"abc"}"#,
+            r#"{"secret":"x","expires_in_seconds":12.5}"#,
+            r#"{"secret":"x","expires_at":true}"#,
+        ] {
+            assert!(parse(bad).is_err(), "expected error for {bad}");
+        }
+
+        // End-to-end stringified JSON -> validated WebLink request
+        let parsed =
+            parse(r#"{"secret":"hunter2","link":"true","expires_in_seconds":"3600"}"#).unwrap();
+        let validated = validate_create_secret_request(parsed, NOW).unwrap();
+        assert_eq!(validated.target, DeliveryTarget::WebLink);
+        assert_eq!(validated.expires_at, NOW + 3600);
     }
 }
