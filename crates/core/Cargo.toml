@@ -9,7 +9,7 @@ description = "Pure-Rust core logic (crypto, Slack verification, Block Kit UI, m
 
 [dependencies]
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 hkdf = "0.12"
 hmac = "0.12"
