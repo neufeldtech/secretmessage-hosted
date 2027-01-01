@@ -1,6 +1,6 @@
 # Secret Message (Self-Hosted) — full feature list
 
-A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.10**
+A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.11**
 (plus changes in development on `main`). This document describes what is implemented in
 the code, not what is planned.
 
@@ -75,7 +75,7 @@ Contents
   modal, Slack manifest `long_description` (About tab), and Worker web pages (`/s`, `/`,
   `/setup`, `/upgrade`, `/oauth/callback`) include links to `https://secretmessage.xyz`.
 - **Admin Doctor panel (`App health (Doctor)`)**: displays running version vs. latest
-  GitHub Release, granted/missing bot scopes, `/events` verification status, custom app
+  GitHub Release (with clickable release notes link and up-to-date checkmark), granted/missing bot scopes, `/events` verification status, custom app
   icon detection (with **Download Logo PNG** and **Open Display Settings** buttons when the
   default Slack icon is still set), bot token source (`worker_secret` or `oauth_d1`), live
   `auth.test` status on **🩺 Run Doctor**, hardening flags (`ALLOWED_TEAM_ID`,
