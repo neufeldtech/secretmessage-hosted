@@ -1,6 +1,6 @@
 {
   "name": "secretmessage-hosted",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": true,
   "description": "Self-hostable one-time secret messages for Slack on Cloudflare Workers (Rust + D1)",
   "license": "MIT",

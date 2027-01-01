@@ -1,6 +1,6 @@
 # Secret Message (Self-Hosted) — full feature list
 
-A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.9**
+A consolidated list of what Secret Message (Self-Hosted) can do, as of version **0.3.10**
 (plus changes in development on `main`). This document describes what is implemented in
 the code, not what is planned.
 
@@ -65,10 +65,15 @@ Contents
   the `/secret` modal. Preferences persist per user in D1 (`user_preferences`).
 - **Active external links**: lists up to 15 of the user's unopened external one-time links
   with expiry, DM-on-open indicator, and a 1-click **Revoke** button.
-- **Admin API token management**: admins see **External API tokens** on **App Home** (with
-  **+ Create Token** and **📖 API Usage** buttons) and inside **⚙️ Settings** (**Manage
-  Tokens** and **📖 API Usage**). Lists up to the 20 newest active tokens with prefix,
-  created/last-used/expiry timestamps, scope summary, and confirmation-guarded **Revoke**.
+- **Admin API token management and teammate hint**: admins see **External API tokens** on
+  **App Home** (with **+ Create Token** and **📖 API Usage** buttons) and inside **⚙️
+  Settings** (**Manage Tokens** and **📖 API Usage**). Lists up to the 20 newest active
+  tokens with prefix, created/last-used/expiry timestamps, scope summary, and
+  confirmation-guarded **Revoke**. Non-admin teammates see a discovery hint directing them
+  to workspace admins if they need an API token.
+- **Overview links (`secretmessage.xyz`)**: App Home, **⚙️ Settings**, the **API Usage**
+  modal, Slack manifest `long_description` (About tab), and Worker web pages (`/s`, `/`,
+  `/setup`, `/upgrade`, `/oauth/callback`) include links to `https://secretmessage.xyz`.
 - **Admin Doctor panel (`App health (Doctor)`)**: displays running version vs. latest
   GitHub Release, granted/missing bot scopes, `/events` verification status, custom app
   icon detection (with **Download Logo PNG** and **Open Display Settings** buttons when the
