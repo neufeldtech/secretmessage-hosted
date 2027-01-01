@@ -9,7 +9,7 @@
 > **Stop leaving passwords, API keys, and recovery codes in Slack history forever.**
 > Send one-time, self-destructing secrets in Slack or via bot-safe external web links — self-hosted in Rust on your own **Cloudflare Workers Free plan (`$0/mo`)** with zero plaintext stored in the database.
 
-[Screenshots](#see-it-in-action) · [Features](#features) · [Full feature list](FEATURES.md) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
+[Website](https://secretmessage.xyz) · [Screenshots](#see-it-in-action) · [Features](#features) · [Full feature list](FEATURES.md) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
 
 ---
 

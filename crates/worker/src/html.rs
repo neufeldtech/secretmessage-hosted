@@ -1,7 +1,8 @@
 use crate::config::ConfigStatus;
 use secretmessage_core::{
     build_manifest_deep_link, render_slack_manifest_yaml, slack_app_manifest_url,
-    slack_app_oauth_url, slack_app_redirect_url, UpgradeEvaluation, REQUIRED_BOT_SCOPES,
+    slack_app_oauth_url, slack_app_redirect_url, UpgradeEvaluation, PROJECT_SITE_URL,
+    REQUIRED_BOT_SCOPES,
 };
 
 pub struct HomePageModel<'a> {
@@ -151,6 +152,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         {setup_cta}
         <a class="btn-secondary" href="/upgrade">App Upgrade Status</a>
         <a href="/health">Health JSON</a>
+        <a href="{PROJECT_SITE_URL}" target="_blank" rel="noopener noreferrer">secretmessage.xyz</a>
       </p>
       <p class="muted" style="font-size:0.85rem;margin-bottom:0;">Origin: <code>{esc_base}</code></p>
     </div>
@@ -329,6 +331,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         {admin_primary_ctas}
         <a class="btn-secondary" href="/upgrade">App Upgrade Status</a>
         <a href="/health">Health JSON</a>
+        <a href="{PROJECT_SITE_URL}" target="_blank" rel="noopener noreferrer">secretmessage.xyz</a>
       </p>
       <p class="muted" style="font-size:0.85rem;margin-bottom:0;">Origin: <code>{esc_base}</code></p>
     </div>
@@ -455,6 +458,7 @@ pub fn render_setup_page(
       <div class="actions">
         <a class="btn-secondary" href="/setup">Refresh status</a>
         <a href="/">Back to status</a>
+        <a href="{PROJECT_SITE_URL}" target="_blank" rel="noopener noreferrer">secretmessage.xyz</a>
       </div>
     </div>
 
@@ -629,7 +633,7 @@ pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
         <p class="muted" style="font-size:0.85rem;margin-top:0.9rem;">Permanently deleted from storage — closing or refreshing this tab will erase it.</p>
       </div>
 
-      <p class="muted" style="font-size:0.8rem;margin-top:1.5rem;">Self-hosted Secret Message · v{esc_ver}</p>
+      <p class="muted" style="font-size:0.8rem;margin-top:1.5rem;">Powered by <a href="{PROJECT_SITE_URL}" target="_blank" rel="noopener noreferrer">Secret Message</a> (self-hosted · v{esc_ver})</p>
     </div>
   </main>
   <script nonce="{esc_nonce}">
@@ -1029,7 +1033,7 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
         <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
         <h1>App Upgrade {overall_badge}</h1>
       </div>
-      <p class="muted">Self-hosted Secret Message v{esc_ver} · Mobile permission &amp; reinstall helper</p>
+      <p class="muted"><a href="{PROJECT_SITE_URL}" target="_blank" rel="noopener noreferrer">Self-hosted Secret Message</a> v{esc_ver} · Mobile permission &amp; reinstall helper</p>
       {status_details_html}
     </div>
 
@@ -1169,7 +1173,7 @@ pub fn render_oauth_result_page(
         {back_to_slack}
         <a class="btn-secondary" href="/upgrade">Upgrade Status</a>
       </p>
-      <p class="muted" style="font-size:0.8rem;margin-top:1.25rem;">Self-hosted Secret Message · v{esc_ver}</p>
+      <p class="muted" style="font-size:0.8rem;margin-top:1.25rem;"><a href="{PROJECT_SITE_URL}" target="_blank" rel="noopener noreferrer">Self-hosted Secret Message</a> · v{esc_ver}</p>
     </div>
   </main>
 </body>

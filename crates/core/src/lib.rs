@@ -8,6 +8,8 @@ pub mod slack_ui;
 pub mod slack_verify;
 pub mod upgrade;
 
+pub const PROJECT_SITE_URL: &str = "https://secretmessage.xyz";
+
 pub use api::{
     build_bots_info_url, build_lookup_by_email_url, build_users_info_url, extract_bearer_token,
     format_api_token_scope_summary, is_delivery_target_permitted, is_valid_api_token_id,

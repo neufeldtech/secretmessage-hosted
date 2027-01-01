@@ -14,6 +14,7 @@ use crate::slack_models::{
     API_DOCS_MODAL_CALLBACK_ID, API_TOKENS_MODAL_CALLBACK_ID, API_TOKEN_CREATED_MODAL_CALLBACK_ID,
     CREATE_API_TOKEN_MODAL_CALLBACK_ID, MODAL_CALLBACK_ID, PREFERENCES_MODAL_CALLBACK_ID,
 };
+use crate::PROJECT_SITE_URL;
 use serde_json::{json, Map, Value};
 
 pub const SECRET_TEXT_BLOCK_ID: &str = "secret_text_block";
@@ -489,6 +490,16 @@ pub fn build_preferences_modal(
         blocks.push(json!({ "type": "divider" }));
         blocks.push(upgrade_notice_block(notice));
     }
+
+    let footer_text = if is_admin {
+        format!("Learn more about Secret Message at <{PROJECT_SITE_URL}|secretmessage.xyz>.")
+    } else {
+        format!("Need an API token for CI/CD or scripts? Ask a workspace admin. · <{PROJECT_SITE_URL}|secretmessage.xyz>")
+    };
+    blocks.push(json!({
+        "type": "context",
+        "elements": [{ "type": "mrkdwn", "text": footer_text }]
+    }));
 
     json!({
         "type": "modal",
@@ -995,7 +1006,7 @@ pub fn build_api_docs_modal(api_endpoint: &str) -> Value {
                 "type": "context",
                 "elements": [{
                     "type": "mrkdwn",
-                    "text": "Manage tokens from the CLI too: `./scripts/api-token.sh create|list|revoke`."
+                    "text": format!("Manage tokens from the CLI too: `./scripts/api-token.sh create|list|revoke` · <{PROJECT_SITE_URL}|secretmessage.xyz>")
                 }]
             }
         ]
@@ -1053,7 +1064,7 @@ pub fn build_app_home_view(
         "type": "section",
         "text": {
             "type": "mrkdwn",
-            "text": format!("Send one-time, self-destructing secrets in any channel or DM by typing `{escaped_cmd}` — or customize your personal defaults below.")
+            "text": format!("Send one-time, self-destructing secrets in any channel or DM with `{escaped_cmd}`, or create bot-safe external one-time links for people outside Slack. <{PROJECT_SITE_URL}|Learn more at secretmessage.xyz>")
         }
     }));
     blocks.push(json!({ "type": "divider" }));
@@ -1220,6 +1231,15 @@ pub fn build_app_home_view(
                 }));
             }
         }
+    } else {
+        blocks.push(json!({ "type": "divider" }));
+        blocks.push(json!({
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": format!("*External API tokens*\nNeed to send burn-on-read secrets into Slack from GitHub Actions, PagerDuty, or scripts? Ask a workspace admin (or whoever installed this app) to create a scoped API token for you. <{PROJECT_SITE_URL}|See what Secret Message can do>")
+            }
+        }));
     }
 
     if let Some(doc) = doctor {
@@ -1353,7 +1373,7 @@ pub fn build_app_home_view(
         "elements": [
             {
                 "type": "mrkdwn",
-                "text": format!("Secret Message v{version} · You can also click *⚙️ Settings* inside the `{escaped_cmd}` modal.")
+                "text": format!("<{PROJECT_SITE_URL}|Secret Message> v{version} · Also available via *⚙️ Settings* inside `{escaped_cmd}` · <{PROJECT_SITE_URL}|secretmessage.xyz>")
             }
         ]
     }));
@@ -2090,6 +2110,9 @@ mod tests {
         );
         assert_eq!(modal["blocks"][3]["type"], "divider");
         assert_eq!(modal["blocks"][4]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
+        assert!(serde_json::to_string(&modal)
+            .unwrap()
+            .contains(PROJECT_SITE_URL));
 
         let admin_modal = build_preferences_modal(&prefs, &meta, Some(&notice), true);
         let admin_blocks = admin_modal["blocks"].as_array().unwrap();
@@ -2102,6 +2125,9 @@ mod tests {
             ACTION_OPEN_API_DOCS_MODAL
         );
         assert_eq!(admin_blocks[7]["block_id"], UPGRADE_NOTICE_BLOCK_ID);
+        assert!(serde_json::to_string(&admin_modal)
+            .unwrap()
+            .contains(PROJECT_SITE_URL));
 
         let links = vec![ActiveWebSecretSummary {
             id_hash: "a".repeat(64),
@@ -2126,6 +2152,9 @@ mod tests {
         let serialized = serde_json::to_string(&blocks).unwrap();
         assert!(serialized.contains("Send one-time, self-destructing secrets"));
         assert!(serialized.contains("*Personal defaults*"));
+        assert!(serialized.contains("*External API tokens*"));
+        assert!(serialized.contains("Ask a workspace admin"));
+        assert!(serialized.contains(PROJECT_SITE_URL));
         assert!(!serialized.contains("<!here>"));
         assert!(serialized.contains("&lt;!here&gt;"));
         assert!(serialized.contains("∗key∗"));
@@ -2185,6 +2214,7 @@ mod tests {
         assert!(admin_serialized.contains(ACTION_OPEN_CREATE_API_TOKEN_MODAL));
         assert!(admin_serialized.contains(ACTION_OPEN_API_DOCS_MODAL));
         assert!(admin_serialized.contains(ACTION_HOME_REVOKE_API_TOKEN));
+        assert!(admin_serialized.contains(PROJECT_SITE_URL));
         assert!(admin_serialized.contains("Restricted to configured workspace admins."));
         assert!(admin_serialized.contains("&lt;!channel&gt;"));
         assert!(admin_serialized.contains("∗bot∗"));
@@ -2417,6 +2447,7 @@ mod tests {
             "10,000",
             "3,000",
             "DELETE",
+            PROJECT_SITE_URL,
         ] {
             assert!(
                 serialized.contains(needle),

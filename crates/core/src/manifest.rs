@@ -1,4 +1,5 @@
 use crate::upgrade::REQUIRED_BOT_SCOPES;
+use crate::PROJECT_SITE_URL;
 use serde_json::{json, Value};
 use url::Url;
 
@@ -54,6 +55,7 @@ pub fn render_slack_manifest_yaml(base_url: &str, command: &str) -> String {
   name: Secret Message
   description: Send one-time self-destructing secret messages in Slack
   background_color: "#5E3EA8"
+  long_description: "Send one-time, self-destructing secret messages in any Slack channel or DM using /secret, share bot-safe external one-time web links with people outside Slack, or automate secret delivery via scoped REST API tokens. Learn more at https://secretmessage.xyz"
 features:
   app_home:
     home_tab_enabled: true
@@ -101,7 +103,8 @@ pub fn render_slack_manifest_json(base_url: &str, command: &str) -> Value {
         "display_information": {
             "name": "Secret Message",
             "description": "Send one-time self-destructing secret messages in Slack",
-            "background_color": "#5E3EA8"
+            "background_color": "#5E3EA8",
+            "long_description": format!("Send one-time, self-destructing secret messages in any Slack channel or DM using /secret, share bot-safe external one-time web links with people outside Slack, or automate secret delivery via scoped REST API tokens. Learn more at {PROJECT_SITE_URL}")
         },
         "features": {
             "app_home": {
@@ -220,6 +223,10 @@ mod tests {
         let yaml = render_slack_manifest_yaml("https://secret.example.workers.dev/", "/secret");
         assert!(yaml.contains("url: https://secret.example.workers.dev/slash"));
         assert!(yaml.contains("background_color: \"#5E3EA8\""));
+        assert!(
+            yaml.contains("long_description: \"Send one-time, self-destructing secret messages")
+        );
+        assert!(yaml.contains(PROJECT_SITE_URL));
         assert!(yaml.contains("home_tab_enabled: true"));
         assert!(yaml.contains("messages_tab_read_only_enabled: true"));
         assert!(yaml.contains("request_url: https://secret.example.workers.dev/events"));
@@ -262,6 +269,11 @@ mod tests {
             manifest["features"]["slash_commands"][0]["url"],
             "https://secret.example.workers.dev/slash"
         );
+        let long_desc = manifest["display_information"]["long_description"]
+            .as_str()
+            .unwrap();
+        assert!((175..=4000).contains(&long_desc.chars().count()));
+        assert!(long_desc.contains(PROJECT_SITE_URL));
     }
 
     #[test]
