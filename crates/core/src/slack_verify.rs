@@ -38,7 +38,7 @@ pub fn verify_slack_signature(
         .parse()
         .map_err(|_| VerifyError::InvalidTimestamp)?;
 
-    if (now_unix_secs - ts).abs() > MAX_TIMESTAMP_DRIFT_SECS {
+    if now_unix_secs.abs_diff(ts) > MAX_TIMESTAMP_DRIFT_SECS as u64 {
         return Err(VerifyError::TimestampOutOfRange);
     }
 
@@ -147,6 +147,27 @@ mod tests {
         assert_eq!(
             verify_slack_signature("", "100", "v0=abc", b"", 100).unwrap_err(),
             VerifyError::MissingSigningSecret
+        );
+    }
+
+    #[test]
+    fn rejects_extreme_timestamps_without_overflow() {
+        let secret = "test-secret";
+        let min_ts = i64::MIN.to_string();
+        let max_ts = i64::MAX.to_string();
+        let sig = sign(secret, &min_ts, b"{}");
+        assert_eq!(
+            verify_slack_signature(secret, &min_ts, &sig, b"{}", i64::MAX).unwrap_err(),
+            VerifyError::TimestampOutOfRange
+        );
+        let sig_max = sign(secret, &max_ts, b"{}");
+        assert_eq!(
+            verify_slack_signature(secret, &max_ts, &sig_max, b"{}", i64::MIN).unwrap_err(),
+            VerifyError::TimestampOutOfRange
+        );
+        assert_eq!(
+            verify_slack_signature(secret, &min_ts, &sig, b"{}", 0).unwrap_err(),
+            VerifyError::TimestampOutOfRange
         );
     }
 }

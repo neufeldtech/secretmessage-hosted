@@ -5,26 +5,28 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 ## Architecture Summary
 
 - **Runtime:** Cloudflare Workers (Rust compiled to WebAssembly via `worker = "0.10"` and `worker-build = "0.10"`).
-- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0006_query_indexes.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`).
-- **Tenancy:** **Single-workspace** (1 Worker deployment → 1 Slack workspace). Optional `/oauth/install` and `/oauth/callback` routes are strictly pinned to the single workspace and app ID.
+- **Storage:** Cloudflare D1 (`DB` binding), four tables (`secrets`, `api_tokens`, `user_preferences`, and `app_state` — `migrations/0001_init.sql` through `migrations/0008_api_token_scoping.sql`). Zero raw API tokens or secret plaintexts are stored in D1 (only domain-separated SHA-256 hashes of API tokens, with audit columns `created_by_user_id`/`revoked_by_user_id` plus optional `expires_at`, `allowed_modes`, and `allowed_targets`). By default zero Slack tokens are stored in D1; if optional mobile OAuth v2 / Manifest Auto-Sync is enabled, refreshed bot and config tokens are stored encrypted in `app_state` with domain-separated AES-256-GCM (`t1:...`), with automatic fallback to static Wrangler secrets on disconnect/rotation error.
+- **Rate Limiting:** Native Cloudflare Workers Rate Limiting bindings (`ratelimits` in `wrangler*.jsonc`: `PUBLIC_RATE_LIMITER` 30/60s for `/api/s/*`, `/upgrade/*`, `/oauth/*`, `/?check=1`, and unauthenticated `/api/v1/*`; `API_RATE_LIMITER` 60/60s per IP and per `token_id` on `/api/v1/*`).
+- **Tenancy & Auth:** **Single-workspace** (1 Worker deployment → 1 Slack workspace), pinned via `ALLOWED_TEAM_ID` and write-once `app_state.team_id`/`app_id`. Admin actions require explicit `ADMIN_USER_IDS` membership or Slack workspace admin/owner status via `users.info` (fail-closed if `users:read` is absent or lookup fails). Optional `PUBLIC_ORIGIN`, `ADMIN_SIGNING_KEY`, and `APP_ENCRYPTION_KEY_PREV` harden origin generation, signing key separation, and key rotation.
 - **Cron Trigger:** Daily at `0 3 * * *` UTC — purges expired rows from D1.
-- **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256. The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
+- **Encryption:** Split-key + server-pepper **AES-256-GCM** with HKDF-SHA256 (zeroized derived keys, `subtle` constant-time comparisons). The random `secret_id` lives only in Slack's button payload; D1 stores only `hash_secret_id(secret_id)` (used as primary key and GCM AAD) and `v1:...` ciphertext.
 - **Endpoints:**
-  - `GET /` — Status page with built-in Doctor health checklist (`/?check=1` runs live Slack `auth.test` and GitHub release checks on demand).
-  - `GET /setup` — Read-only guided setup page with a live 1-click Slack App Manifest deep link derived from the request origin. Never accepts secrets over HTTP.
-  - `GET /upgrade` — Mobile-first app upgrade status page showing granted vs. missing bot scopes, App Home / `/events` status, 1-tap Manifest YAML copy + Slack deep links, and (when authenticated via signed Slack link) optional 1-tap Manifest Sync and OAuth reinstall controls.
-  - `POST /upgrade/sync-manifest` — CSRF- and admin-session-protected endpoint rotating `SLACK_CONFIG_REFRESH_TOKEN` and calling `apps.manifest.update`.
-  - `GET /oauth/install` & `GET /oauth/callback` — Optional single-workspace OAuth v2 reinstall flow (admin-session + CSRF state + strict workspace/app ID pinning) saving the fresh `xoxb-` token encrypted in D1.
-  - `GET /health` — JSON health check (`{ status, version, d1, configured, missing_secrets, oauth_configured, manifest_sync_configured, upgrade_needed, missing_scopes, home_tab_enabled, events_verified, token_source }`).
-  - `GET /logo.svg`, `GET /logo.png`, `GET /favicon.ico` — Embedded brand assets (rounded SVG logo and full-bleed 1024×1024 PNG for Slack App Icon upload).
-  - `GET /s` — Bot-safe external one-time secret reveal page (nonce CSP, `no-store`, `noindex`; reads `#<secret_id>` fragment client-side only).
-  - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it.
-  - `POST /api/s/reveal` — Atomically burns and decrypts a web-link secret by `secret_id` (optionally triggers a Slack DM alert if enabled by the sender).
+  - `GET /` — Minimal readiness status page (`/?check=1` live Doctor checks, workspace hardening flags, and GitHub release checks require an admin session).
+  - `GET /setup` — Read-only guided setup page (`no-store`, `noindex`, `form-action 'none'`) with a live 1-click Slack App Manifest deep link derived from `PUBLIC_ORIGIN` or the request origin. Never accepts secrets over HTTP.
+  - `GET /upgrade` — Mobile-first app upgrade status page showing granted vs. missing bot scopes, App Home / `/events` status, 1-tap Manifest YAML copy + Slack deep links, and (when authenticated via `/upgrade#<handoff>` → `POST /upgrade/session` `__Host-sm_upgrade_session` cookie) optional 1-tap Manifest Sync and OAuth reinstall controls.
+  - `POST /upgrade/session` — Same-origin endpoint exchanging a 5-minute fragment handoff token for the `HttpOnly` `__Host-sm_upgrade_session` cookie.
+  - `POST /upgrade/sync-manifest` — Admin-session + same-origin + session-bound HMAC CSRF-protected endpoint rotating `SLACK_CONFIG_REFRESH_TOKEN` (optimistic CAS) and calling `apps.manifest.update`.
+  - `POST /oauth/install` & `GET /oauth/callback` — Optional `POST`-only single-workspace OAuth v2 reinstall flow (admin-session + same-origin + session-bound CSRF + cookie state + strict workspace/app ID pinning + callback admin re-check) saving the fresh `xoxb-` token encrypted in D1.
+  - `GET /health` — Minimal JSON readiness check (`{ status, version, d1, configured, events_verified, upgrade_needed }`).
+  - `GET /logo.svg`, `GET /logo.png`, `GET /favicon.ico` — Embedded brand assets (`logo.svg` served with `CSP: default-src 'none'; sandbox`; full-bleed 1024×1024 PNG for Slack App Icon upload).
+  - `GET /s` — Bot-safe external one-time secret reveal page (nonce CSP, `no-store`, `noindex`, COOP, HSTS; reads `#<secret_id>` fragment client-side only and clears it on error or reveal click).
+  - `GET /api/s/status/:id_hash` — Read-only status endpoint returning expiry and optional label for an unopened web-link secret without burning it (rate-limited).
+  - `POST /api/s/reveal` — Same-origin, `application/json`-only, rate-limited endpoint that atomically burns and decrypts a web-link secret by `secret_id` (optionally triggers a Slack DM alert if enabled by the sender).
   - `POST /slash` — Slack slash command handler (default `/secret`, configurable via `SLACK_COMMAND`). Honors per-user `always_open_modal`, default expiry, and default delivery preferences.
-  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `Quick expiry` selector, `⚙️ Settings` stacked preferences modal, external API token modals, and App Home actions including `🩺 Run Doctor`).
+  - `POST /interactive` — Slack Block Kit interaction handler (`block_actions` + `view_submission`, including the `Quick expiry` selector, `⚙️ Settings` stacked preferences modal, external API token modals with expiry/scope options and read-only created-token display, and App Home actions including `🩺 Run Doctor`).
   - `POST /events` — Slack Events API endpoint (`url_verification` + `app_home_opened` publishing the per-user App Home tab with defaults and revocable active external links).
-  - `POST /api/v1/secrets` — Bearer-authenticated REST endpoint to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`). Sender attribution always comes from the token's registered `name` in D1.
-  - `DELETE /api/v1/secrets/:id_hash` — Bearer-authenticated endpoint to revoke an unopened secret owned by the calling API token.
+  - `POST /api/v1/secrets` — Bearer-authenticated, rate-limited REST endpoint (`no-store`) to create and deliver a burn-on-read secret envelope to Slack (`channel`, `user`, or `email`, using `POST` form body for `users.lookupByEmail`) or return a web link (`"link": true`), enforcing token expiry and `allowed_modes`/`allowed_targets` scoping. Sender attribution always comes from the token's registered `name` in D1.
+  - `DELETE /api/v1/secrets/:id_hash` — Bearer-authenticated, rate-limited endpoint (`no-store`) to revoke an unopened secret owned by the calling API token.
 
 ## Security Rules (Non-Negotiable)
 
@@ -141,12 +143,21 @@ git push
 Cloudflare Workers Builds automatically rebuilds and redeploys on push.
 
 ### Managing Per-Vendor REST API Tokens
-Tokens are stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) with no public admin HTTP route. Manage them either inside Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, optionally restricted via `ADMIN_USER_IDS`; newly created raw `sm_...` tokens are shown once inside an ephemeral modal) or locally via `./scripts/api-token.sh`:
+Tokens are stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) with no public admin HTTP route. Manage them either inside Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, restricted to `ADMIN_USER_IDS` or workspace admins/owners; newly created raw `sm_...` tokens are shown once inside a read-only section modal) or locally via `./scripts/api-token.sh`:
 ```bash
-./scripts/api-token.sh create --name "GitHub Actions"
+./scripts/api-token.sh create --name "GitHub Actions" [--expires-in-days 90] [--modes channel] [--targets C0123ABCD]
 ./scripts/api-token.sh list
 ./scripts/api-token.sh revoke "GitHub Actions"
 ```
+
+### Resetting Cached D1 App Tokens
+If OAuth bot or Manifest config refresh tokens stored in D1 need to be cleared so static Wrangler secrets take over immediately:
+```bash
+./scripts/reset-app-tokens.sh [--bot-token|--config-token|--all]
+```
+
+### Prebuilt Release Verification
+`./scripts/deploy-prebuilt.sh` verifies both SHA-256 checksums and GitHub Artifact Attestations (`gh attestation verify`, set `SKIP_ATTESTATION=1` only if intentionally deploying an unattested release), rejects unsafe archive paths/symlinks, and syncs `migrations/*.sql` before applying remote migrations.
 
 ### Switching from Prebuilt to Custom Source Builds
 At any time, edit Rust code under `crates/`, run `./scripts/build.sh && ./node_modules/.bin/wrangler deploy -c wrangler.local.jsonc`. Same Worker, same D1 database, same secrets — zero downtime or Slack reconfiguration needed.

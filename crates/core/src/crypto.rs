@@ -6,6 +6,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const SECRET_ID_RANDOM_LEN: usize = 32;
 pub const API_TOKEN_ID_RANDOM_LEN: usize = 8;
@@ -103,21 +104,23 @@ fn validate_pepper(pepper: &str) -> Result<(), CryptoError> {
     Ok(())
 }
 
-fn derive_key_v1(secret_id: &str, pepper: &str) -> Result<[u8; KEY_LEN], CryptoError> {
+fn derive_key_v1(secret_id: &str, pepper: &str) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
     if secret_id.is_empty() {
         return Err(CryptoError::EmptySecretId);
     }
     validate_pepper(pepper)?;
 
-    let pepper_digest = Sha256::digest(pepper.as_bytes());
+    let mut pepper_digest = Sha256::digest(pepper.as_bytes());
     let mut info = Vec::with_capacity(PEPPER_INFO_PREFIX.len() + pepper_digest.len());
     info.extend_from_slice(PEPPER_INFO_PREFIX);
     info.extend_from_slice(&pepper_digest);
+    pepper_digest.zeroize();
 
     let hk = Hkdf::<Sha256>::new(Some(ENC_HKDF_SALT), secret_id.as_bytes());
-    let mut okm = [0u8; KEY_LEN];
-    hk.expand(&info, &mut okm)
-        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+    let mut okm = Zeroizing::new([0u8; KEY_LEN]);
+    let res = hk.expand(&info, okm.as_mut());
+    info.zeroize();
+    res.map_err(|_| CryptoError::KeyDerivationFailed)?;
     Ok(okm)
 }
 
@@ -142,7 +145,8 @@ pub fn encrypt_v1(
     }
 
     let key = derive_key_v1(secret_id, pepper)?;
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::EncryptionFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::EncryptionFailed)?;
     let aad = hash_secret_id(secret_id);
     let nonce_ref = Nonce::from_slice(&nonce);
 
@@ -181,7 +185,8 @@ pub fn decrypt_v1(stored: &str, secret_id: &str, pepper: &str) -> Result<String,
     }
 
     let key = derive_key_v1(secret_id, pepper)?;
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::DecryptionFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::DecryptionFailed)?;
     let aad = hash_secret_id(secret_id);
     let (nonce_bytes, ct_bytes) = combined.split_at(NONCE_LEN);
 
@@ -195,10 +200,17 @@ pub fn decrypt_v1(stored: &str, secret_id: &str, pepper: &str) -> Result<String,
         )
         .map_err(|_| CryptoError::DecryptionFailed)?;
 
-    String::from_utf8(plaintext_bytes).map_err(|_| CryptoError::InvalidUtf8)
+    String::from_utf8(plaintext_bytes).map_err(|err| {
+        let mut bytes = err.into_bytes();
+        bytes.zeroize();
+        CryptoError::InvalidUtf8
+    })
 }
 
-fn derive_token_key_v1(purpose: &str, pepper: &str) -> Result<[u8; KEY_LEN], CryptoError> {
+fn derive_token_key_v1(
+    purpose: &str,
+    pepper: &str,
+) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
     if purpose.is_empty() {
         return Err(CryptoError::EmptyPurpose);
     }
@@ -209,9 +221,10 @@ fn derive_token_key_v1(purpose: &str, pepper: &str) -> Result<[u8; KEY_LEN], Cry
     info.extend_from_slice(purpose.as_bytes());
 
     let hk = Hkdf::<Sha256>::new(Some(TOKEN_ENC_HKDF_SALT), pepper.as_bytes());
-    let mut okm = [0u8; KEY_LEN];
-    hk.expand(&info, &mut okm)
-        .map_err(|_| CryptoError::KeyDerivationFailed)?;
+    let mut okm = Zeroizing::new([0u8; KEY_LEN]);
+    let res = hk.expand(&info, okm.as_mut());
+    info.zeroize();
+    res.map_err(|_| CryptoError::KeyDerivationFailed)?;
     Ok(okm)
 }
 
@@ -227,7 +240,8 @@ pub fn encrypt_token_v1(
         return Err(CryptoError::EmptyPlaintext);
     }
     let key = derive_token_key_v1(purpose, pepper)?;
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::EncryptionFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::EncryptionFailed)?;
 
     let sealed = cipher
         .encrypt(
@@ -264,7 +278,8 @@ pub fn decrypt_token_v1(stored: &str, purpose: &str, pepper: &str) -> Result<Str
     }
 
     let key = derive_token_key_v1(purpose, pepper)?;
-    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::DecryptionFailed)?;
+    let cipher =
+        Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::DecryptionFailed)?;
     let (nonce_bytes, ct_bytes) = combined.split_at(NONCE_LEN);
 
     let plaintext_bytes = cipher
@@ -277,7 +292,11 @@ pub fn decrypt_token_v1(stored: &str, purpose: &str, pepper: &str) -> Result<Str
         )
         .map_err(|_| CryptoError::DecryptionFailed)?;
 
-    String::from_utf8(plaintext_bytes).map_err(|_| CryptoError::InvalidUtf8)
+    String::from_utf8(plaintext_bytes).map_err(|err| {
+        let mut bytes = err.into_bytes();
+        bytes.zeroize();
+        CryptoError::InvalidUtf8
+    })
 }
 
 #[cfg(test)]

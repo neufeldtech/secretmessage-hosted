@@ -482,6 +482,7 @@ fn no_store_html_page(
     body: String,
     script_nonce: Option<&str>,
     cookies: &[String],
+    secure: bool,
 ) -> Result<Response> {
     let mut resp = Response::from_html(body)?;
     let headers = resp.headers_mut();
@@ -489,6 +490,13 @@ fn no_store_html_page(
     let _ = headers.set("Referrer-Policy", "same-origin");
     let _ = headers.set("Cache-Control", "no-store");
     let _ = headers.set("X-Robots-Tag", "noindex, nofollow");
+    let _ = headers.set("Cross-Origin-Opener-Policy", "same-origin");
+    if secure {
+        let _ = headers.set(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        );
+    }
     let csp = match script_nonce {
         Some(n) => format!(
             "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'nonce-{n}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
@@ -572,12 +580,21 @@ fn no_store_json_status(status: u16, value: &Value) -> Result<Response> {
     Ok(resp)
 }
 
-fn web_reveal_html_page(body: String, script_nonce: &str) -> Result<Response> {
+fn web_reveal_html_page(body: String, script_nonce: &str, secure: bool) -> Result<Response> {
     let mut resp = Response::from_html(body)?;
     let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
     let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
     let _ = resp.headers_mut().set("Cache-Control", "no-store");
     let _ = resp.headers_mut().set("X-Robots-Tag", "noindex, nofollow");
+    let _ = resp
+        .headers_mut()
+        .set("Cross-Origin-Opener-Policy", "same-origin");
+    if secure {
+        let _ = resp.headers_mut().set(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        );
+    }
     let _ = resp.headers_mut().set(
         "Content-Security-Policy",
         &format!(
@@ -597,13 +614,24 @@ fn hex_encode_16(bytes: [u8; 16]) -> String {
     out
 }
 
-fn html_page(body: String) -> Result<Response> {
+fn html_page(body: String, secure: bool) -> Result<Response> {
     let mut resp = Response::from_html(body)?;
     let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
     let _ = resp.headers_mut().set("Referrer-Policy", "no-referrer");
+    let _ = resp.headers_mut().set("Cache-Control", "no-store");
+    let _ = resp.headers_mut().set("X-Robots-Tag", "noindex, nofollow");
+    let _ = resp
+        .headers_mut()
+        .set("Cross-Origin-Opener-Policy", "same-origin");
+    if secure {
+        let _ = resp.headers_mut().set(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        );
+    }
     let _ = resp.headers_mut().set(
         "Content-Security-Policy",
-        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
     );
     Ok(resp)
 }
@@ -617,6 +645,9 @@ fn svg_asset(body: &str) -> Result<Response> {
         .headers_mut()
         .set("Cache-Control", "public, max-age=86400");
     let _ = resp.headers_mut().set("X-Content-Type-Options", "nosniff");
+    let _ = resp
+        .headers_mut()
+        .set("Content-Security-Policy", "default-src 'none'; sandbox");
     Ok(resp)
 }
 
@@ -734,7 +765,7 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
             png_asset(LOGO_PNG, dl)
         }
         (Method::Get, "/favicon.ico") => png_asset(LOGO_PNG, None),
-        (Method::Get, "/s") => handle_web_reveal_page().await,
+        (Method::Get, "/s") => handle_web_reveal_page(&req).await,
         (Method::Get, p) if p.starts_with("/api/s/status/") => {
             let id_hash = &p["/api/s/status/".len()..];
             handle_web_secret_status(&req, &env, id_hash).await
@@ -926,22 +957,20 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
         update_available,
         custom_icon_set,
     };
-    no_store_html_page(render_home_page(&model), None, &[])
+    no_store_html_page(render_home_page(&model), None, &[], secure)
 }
 
 async fn handle_setup(req: &Request, env: &Env) -> Result<Response> {
+    let secure = request_origin(req).starts_with("https://");
     let origin = effective_origin(req, env);
     let command = slack_command(env);
     let db_opt = env.d1("DB").ok();
     let (d1_ok, state) = probe_db_and_app_state(db_opt.as_ref()).await;
     let status = config_status_with_d1_token(env, state.bot_token_enc.is_some());
-    html_page(render_setup_page(
-        &origin,
-        &command,
-        &status,
-        d1_ok,
-        APP_VERSION,
-    ))
+    html_page(
+        render_setup_page(&origin, &command, &status, d1_ok, APP_VERSION),
+        secure,
+    )
 }
 
 async fn handle_health(env: &Env) -> Result<Response> {
@@ -1233,7 +1262,12 @@ async fn handle_upgrade_page(req: &Request, env: &Env) -> Result<Response> {
         synced_ok,
         err_code: err_code.as_deref(),
     };
-    no_store_html_page(render_upgrade_page(&model, &nonce), Some(&nonce), &[])
+    no_store_html_page(
+        render_upgrade_page(&model, &nonce),
+        Some(&nonce),
+        &[],
+        secure,
+    )
 }
 
 fn start_oauth_redirect(
@@ -1643,6 +1677,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
             render_oauth_result_page(false, "Reinstall cancelled", msg, &[], None, APP_VERSION),
             None,
             &clear_state,
+            secure,
         );
     }
 
@@ -1678,6 +1713,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
             ),
             None,
             &clear_state,
+            secure,
         )?;
         return Ok(resp.with_status(403));
     };
@@ -1693,6 +1729,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
             ),
             None,
             &clear_state,
+            secure,
         )?;
         return Ok(resp.with_status(400));
     }
@@ -1717,6 +1754,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
                     ),
                     None,
                     &clear_state,
+                    secure,
                 );
             }
         };
@@ -1740,6 +1778,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
             ),
             None,
             &clear_state,
+            secure,
         )?;
         return Ok(resp.with_status(403));
     }
@@ -1773,6 +1812,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
                 ),
                 None,
                 &clear_state,
+                secure,
             )?;
             return Ok(resp.with_status(403));
         }
@@ -1788,6 +1828,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
             ),
             None,
             &clear_state,
+            secure,
         )?;
         return Ok(resp.with_status(403));
     }
@@ -1806,6 +1847,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
                 ),
                 None,
                 &clear_state,
+                secure,
             )?;
             return Ok(resp.with_status(403));
         }
@@ -1917,6 +1959,7 @@ async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Resul
         ),
         None,
         &clear_state,
+        secure,
     )
 }
 
@@ -2416,6 +2459,8 @@ async fn handle_slash(req: &mut Request, env: &Env, ctx: &Context) -> Result<Res
                     "slash_post_envelope_failed",
                     json!({ "error": err.to_string() }),
                 );
+                let _ = delete_secret_unconditional(&db, &id_hash).await;
+                return;
             }
             if is_web_link {
                 let is_admin =
@@ -3143,6 +3188,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         "modal_post_envelope_failed",
                         json!({ "error": err.to_string() }),
                     );
+                    let _ = delete_secret_unconditional(&db, &id_hash).await;
+                    return;
                 }
                 if is_web_link {
                     let is_admin =
@@ -3227,6 +3274,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     if validate_response_url(&response_url).is_err() {
                         return Response::error("Bad Request", 400);
                     }
+                    let mut should_delete_original = true;
                     let mut followup = match action.value.filter(|s| !s.is_empty()) {
                         None => build_error_ephemeral(
                             ":question: Secret not found",
@@ -3236,6 +3284,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                             let id_hash = hash_secret_id(&secret_id);
                             match db_opt {
                                 None => {
+                                    should_delete_original = false;
                                     log_error("read_db_binding_missing", json!({}));
                                     build_error_ephemeral(
                                         ":x: Sorry, an error occurred",
@@ -3244,6 +3293,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                                 }
                                 Some(db) => match take_secret_atomic(&db, &id_hash, "slack").await {
                                     Err(err) => {
+                                        should_delete_original = false;
                                         log_error(
                                             "read_db_delete_failed",
                                             json!({ "error": err.to_string() }),
@@ -3300,13 +3350,15 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                                 json!({ "error": err.to_string() }),
                             );
                         }
-                        if let Err(err) =
-                            post_response_url(&response_url, &build_delete_original()).await
-                        {
-                            log_error(
-                                "read_delete_original_failed",
-                                json!({ "error": err.to_string() }),
-                            );
+                        if should_delete_original {
+                            if let Err(err) =
+                                post_response_url(&response_url, &build_delete_original()).await
+                            {
+                                log_error(
+                                    "read_delete_original_failed",
+                                    json!({ "error": err.to_string() }),
+                                );
+                            }
                         }
                     });
                     return Response::empty();
@@ -4040,7 +4092,7 @@ async fn authenticate_api_request(
             return Err(rate_limited_json());
         }
         log_warn("api_missing_or_malformed_bearer", json!({}));
-        return Err(json_status(
+        return Err(no_store_json_status(
             401,
             &json!({ "ok": false, "error": "unauthorized" }),
         ));
@@ -4058,7 +4110,7 @@ async fn authenticate_api_request(
                 "api_db_binding_missing",
                 json!({ "error": err.to_string() }),
             );
-            return Err(json_status(
+            return Err(no_store_json_status(
                 503,
                 &json!({ "ok": false, "error": "database_unavailable" }),
             ));
@@ -4070,7 +4122,7 @@ async fn authenticate_api_request(
         Ok(Some(t)) => t,
         Ok(None) => {
             log_warn("api_invalid_or_revoked_token", json!({}));
-            return Err(json_status(
+            return Err(no_store_json_status(
                 401,
                 &json!({ "ok": false, "error": "unauthorized" }),
             ));
@@ -4080,7 +4132,7 @@ async fn authenticate_api_request(
                 "api_token_lookup_failed",
                 json!({ "error": err.to_string() }),
             );
-            return Err(json_status(
+            return Err(no_store_json_status(
                 503,
                 &json!({ "ok": false, "error": "database_unavailable" }),
             ));
@@ -4089,7 +4141,7 @@ async fn authenticate_api_request(
 
     if token.expires_at.is_some_and(|exp| exp <= now) {
         log_warn("api_expired_token", json!({ "token_id": token.token_id }));
-        return Err(json_status(
+        return Err(no_store_json_status(
             401,
             &json!({ "ok": false, "error": "unauthorized" }),
         ));
@@ -4132,7 +4184,7 @@ async fn authenticate_api_request(
 
 fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
     if err.code == "missing_scope" {
-        return json_status(
+        return no_store_json_status(
             403,
             &json!({
                 "ok": false,
@@ -4144,7 +4196,7 @@ fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
     }
 
     match err.code.as_str() {
-        "users_not_found" | "user_not_found" | "channel_not_found" => json_status(
+        "users_not_found" | "user_not_found" | "channel_not_found" => no_store_json_status(
             404,
             &json!({
                 "ok": false,
@@ -4152,7 +4204,7 @@ fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
                 "slack_error": err.code,
             }),
         ),
-        "not_in_channel" => json_status(
+        "not_in_channel" => no_store_json_status(
             422,
             &json!({
                 "ok": false,
@@ -4161,15 +4213,17 @@ fn map_slack_api_error(err: &SlackApiError) -> Result<Response> {
                 "message": "Invite the Secret Message bot to that channel before posting to it via the API.",
             }),
         ),
-        "is_archived" | "cannot_dm_bot" | "user_is_bot" | "cannot_find_channel" => json_status(
-            422,
-            &json!({
-                "ok": false,
-                "error": "slack_delivery_rejected",
-                "slack_error": err.code,
-            }),
-        ),
-        _ => json_status(
+        "is_archived" | "cannot_dm_bot" | "user_is_bot" | "cannot_find_channel" => {
+            no_store_json_status(
+                422,
+                &json!({
+                    "ok": false,
+                    "error": "slack_delivery_rejected",
+                    "slack_error": err.code,
+                }),
+            )
+        }
+        _ => no_store_json_status(
             502,
             &json!({
                 "ok": false,
@@ -4185,7 +4239,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         Ok(b) => b,
         Err(missing) => {
             log_warn("api_unconfigured", json!({ "missing": missing }));
-            return json_status(
+            return no_store_json_status(
                 503,
                 &json!({
                     "ok": false,
@@ -4205,17 +4259,20 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
     let raw_body = match read_body_capped(req, MAX_API_BODY_BYTES).await {
         Ok(b) => b,
         Err(BodyReadError::TooLarge) => {
-            return json_status(413, &json!({ "ok": false, "error": "payload_too_large" }));
+            return no_store_json_status(
+                413,
+                &json!({ "ok": false, "error": "payload_too_large" }),
+            );
         }
         Err(BodyReadError::ReadFailed) => {
-            return json_status(400, &json!({ "ok": false, "error": "bad_request" }));
+            return no_store_json_status(400, &json!({ "ok": false, "error": "bad_request" }));
         }
     };
 
     let parsed_req: CreateSecretRequest = match serde_json::from_slice(&raw_body) {
         Ok(r) => r,
         Err(_) => {
-            return json_status(
+            return no_store_json_status(
                 400,
                 &json!({
                     "ok": false,
@@ -4229,7 +4286,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
     let validated = match validate_create_secret_request(parsed_req, now) {
         Ok(v) => v,
         Err(err) => {
-            return json_status(
+            return no_store_json_status(
                 400,
                 &json!({
                     "ok": false,
@@ -4270,13 +4327,16 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
                         "api_encrypt_failed",
                         json!({ "token_id": token.token_id, "reason": reason }),
                     );
-                    return json_status(500, &json!({ "ok": false, "error": "encrypt_failed" }));
+                    return no_store_json_status(
+                        500,
+                        &json!({ "ok": false, "error": "encrypt_failed" }),
+                    );
                 }
             };
 
         let Some(db) = db_opt else {
             log_error("api_db_binding_missing", json!({}));
-            return json_status(
+            return no_store_json_status(
                 503,
                 &json!({ "ok": false, "error": "database_unavailable" }),
             );
@@ -4302,7 +4362,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
                 "api_db_insert_failed",
                 json!({ "token_id": token.token_id, "error": err.to_string() }),
             );
-            return json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
+            return no_store_json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
         }
 
         let url = format!(
@@ -4325,7 +4385,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
             Ok(ctx_vals) => ctx_vals,
             Err(missing) => {
                 log_warn("api_unconfigured", json!({ "missing": missing }));
-                return json_status(
+                return no_store_json_status(
                     503,
                     &json!({
                         "ok": false,
@@ -4415,13 +4475,16 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
                     "api_encrypt_failed",
                     json!({ "token_id": token.token_id, "reason": reason }),
                 );
-                return json_status(500, &json!({ "ok": false, "error": "encrypt_failed" }));
+                return no_store_json_status(
+                    500,
+                    &json!({ "ok": false, "error": "encrypt_failed" }),
+                );
             }
         };
 
     let Some(db) = db_opt else {
         log_error("api_db_binding_missing", json!({}));
-        return json_status(
+        return no_store_json_status(
             503,
             &json!({ "ok": false, "error": "database_unavailable" }),
         );
@@ -4447,7 +4510,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
             "api_db_insert_failed",
             json!({ "token_id": token.token_id, "error": err.to_string() }),
         );
-        return json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
+        return no_store_json_status(500, &json!({ "ok": false, "error": "storage_failed" }));
     }
 
     let message = build_api_secret_chat_message(
@@ -4473,7 +4536,7 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
         other => other,
     };
     match post_res {
-        Ok((posted_channel, ts)) => json_status(
+        Ok((posted_channel, ts)) => no_store_json_status(
             201,
             &json!({
                 "ok": true,
@@ -4507,7 +4570,7 @@ async fn handle_api_revoke_secret(
     };
 
     if !is_valid_id_hash(id_hash) {
-        return json_status(
+        return no_store_json_status(
             400,
             &json!({
                 "ok": false,
@@ -4524,7 +4587,7 @@ async fn handle_api_revoke_secret(
                 "api_db_binding_missing",
                 json!({ "error": err.to_string() }),
             );
-            return json_status(
+            return no_store_json_status(
                 503,
                 &json!({ "ok": false, "error": "database_unavailable" }),
             );
@@ -4532,7 +4595,7 @@ async fn handle_api_revoke_secret(
     };
 
     match delete_secret_by_owner(&db, id_hash, &token.token_id).await {
-        Ok(true) => json_status(
+        Ok(true) => no_store_json_status(
             200,
             &json!({
                 "ok": true,
@@ -4540,7 +4603,7 @@ async fn handle_api_revoke_secret(
                 "id_hash": id_hash,
             }),
         ),
-        Ok(false) => json_status(
+        Ok(false) => no_store_json_status(
             404,
             &json!({
                 "ok": false,
@@ -4552,18 +4615,19 @@ async fn handle_api_revoke_secret(
                 "api_db_revoke_failed",
                 json!({ "token_id": token.token_id, "error": err.to_string() }),
             );
-            json_status(500, &json!({ "ok": false, "error": "storage_failed" }))
+            no_store_json_status(500, &json!({ "ok": false, "error": "storage_failed" }))
         }
     }
 }
 
-async fn handle_web_reveal_page() -> Result<Response> {
+async fn handle_web_reveal_page(req: &Request) -> Result<Response> {
+    let secure = request_origin(req).starts_with("https://");
     let nonce_bytes = match random_bytes::<16>() {
         Ok(b) => b,
         Err(_) => return Response::error("Internal Server Error", 500),
     };
     let nonce = hex_encode_16(nonce_bytes);
-    web_reveal_html_page(render_web_reveal_page(&nonce, APP_VERSION), &nonce)
+    web_reveal_html_page(render_web_reveal_page(&nonce, APP_VERSION), &nonce, secure)
 }
 
 async fn handle_web_secret_status(req: &Request, env: &Env, id_hash: &str) -> Result<Response> {
@@ -4625,6 +4689,32 @@ async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -
     {
         log_warn("rate_limit_exceeded", json!({ "bucket": "web_reveal" }));
         return rate_limited_json();
+    }
+
+    let req_origin = request_origin(req);
+    let sfs = req.headers().get("sec-fetch-site").ok().flatten();
+    let hdr_origin = req.headers().get("origin").ok().flatten();
+    if !is_same_origin_post(&req_origin, sfs.as_deref(), hdr_origin.as_deref()) {
+        return no_store_json_status(403, &json!({ "ok": false, "error": "forbidden" }));
+    }
+
+    let content_type = req
+        .headers()
+        .get("content-type")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if media_type != "application/json" {
+        return no_store_json_status(
+            415,
+            &json!({ "ok": false, "error": "unsupported_media_type" }),
+        );
     }
 
     let (_, encryption_key) = match load_base_secrets(env) {

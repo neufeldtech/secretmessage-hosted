@@ -355,7 +355,8 @@ pub fn extract_interaction_payload(form_body: &str) -> Result<InteractionPayload
     }
 }
 
-/// Validates that a Slack `response_url` strictly uses `https://hooks.slack.com/`.
+/// Validates that a Slack `response_url` strictly uses `https://hooks.slack.com/` on the default
+/// port with a `/commands/` or `/actions/` path prefix.
 pub fn validate_response_url(raw_url: &str) -> Result<(), SlackError> {
     let parsed = Url::parse(raw_url).map_err(|_| SlackError::InvalidResponseUrl)?;
     if parsed.scheme() != "https" {
@@ -364,7 +365,14 @@ pub fn validate_response_url(raw_url: &str) -> Result<(), SlackError> {
     if parsed.host_str() != Some("hooks.slack.com") {
         return Err(SlackError::InvalidResponseUrl);
     }
+    if parsed.port().is_some() {
+        return Err(SlackError::InvalidResponseUrl);
+    }
     if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SlackError::InvalidResponseUrl);
+    }
+    let path = parsed.path();
+    if !path.starts_with("/commands/") && !path.starts_with("/actions/") {
         return Err(SlackError::InvalidResponseUrl);
     }
     Ok(())
@@ -518,6 +526,9 @@ mod tests {
         assert!(validate_response_url("https://evil.example.com/commands").is_err());
         assert!(validate_response_url("https://hooks.slack.com.evil.com/commands").is_err());
         assert!(validate_response_url("https://user:pass@hooks.slack.com/commands").is_err());
+        assert!(validate_response_url("https://hooks.slack.com:8443/commands/T1/2/3").is_err());
+        assert!(validate_response_url("https://hooks.slack.com/services/T1/2/3").is_err());
+        assert!(validate_response_url("https://hooks.slack.com/").is_err());
     }
 
     #[test]

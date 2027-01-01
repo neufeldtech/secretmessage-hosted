@@ -9,10 +9,10 @@ DEFAULT_WORKER_NAME="secretmessage"
 cd "${REPO_ROOT}"
 
 WRANGLER_BIN="${REPO_ROOT}/node_modules/.bin/wrangler"
-if [ ! -x "${WRANGLER_BIN}" ]; then
-  WRANGLER="npx --yes wrangler@^4"
+if [ -x "${WRANGLER_BIN}" ]; then
+  WRANGLER_CMD=("${WRANGLER_BIN}")
 else
-  WRANGLER="${WRANGLER_BIN}"
+  WRANGLER_CMD=(npx --yes wrangler@^4)
 fi
 
 WORKER_NAME="${WORKER_NAME:-$DEFAULT_WORKER_NAME}"
@@ -38,10 +38,10 @@ while [ $# -gt 0 ]; do
 done
 
 echo "==> Checking Cloudflare authentication..."
-${WRANGLER} whoami >/dev/null
+"${WRANGLER_CMD[@]}" whoami >/dev/null
 
 echo "==> Looking up D1 database '${DB_NAME}'..."
-DB_ID="$(${WRANGLER} d1 list --json 2>/dev/null | node -e '
+DB_ID="$("${WRANGLER_CMD[@]}" d1 list --json 2>/dev/null | node -e '
 const fs = require("fs");
 const name = process.argv[1];
 const data = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -51,7 +51,7 @@ if (match && match.uuid) process.stdout.write(match.uuid);
 
 if [ -z "${DB_ID}" ]; then
   echo "==> Creating D1 database '${DB_NAME}'..."
-  CREATE_OUT="$(${WRANGLER} d1 create "${DB_NAME}" 2>&1)"
+  CREATE_OUT="$("${WRANGLER_CMD[@]}" d1 create "${DB_NAME}" 2>&1)"
   echo "${CREATE_OUT}"
   DB_ID="$(printf '%s\n' "${CREATE_OUT}" | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n 1 || true)"
 fi
@@ -116,7 +116,7 @@ fs.writeFileSync(outPath, JSON.stringify(cfg, null, 2) + "\n");
 ' "${LOCAL_CONFIG}" "${WORKER_NAME}" "${DB_NAME}" "${DB_ID}" "${SLACK_COMMAND}" "${ALLOWED_TEAM_ID}"
 
 echo "==> Applying D1 migrations..."
-${WRANGLER} d1 migrations apply DB --remote -c "${LOCAL_CONFIG}"
+"${WRANGLER_CMD[@]}" d1 migrations apply DB --remote -c "${LOCAL_CONFIG}"
 
 echo "==> Done! Local config written to wrangler.local.jsonc (db: ${DB_NAME} / ${DB_ID})."
 echo "    Remember to set the 3 required secrets before using Slack:"

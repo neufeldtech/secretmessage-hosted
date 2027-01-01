@@ -549,9 +549,13 @@ pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
       statusEl.textContent = msg;
       statusEl.className = cls || "muted";
     }};
+    const clearFragment = () => {{
+      try {{ history.replaceState(null, "", "/s"); }} catch (_e) {{}}
+    }};
 
     const secretId = window.location.hash.replace(/^#/, "").trim();
     if (!/^[A-Za-z0-9_-]{{16,128}}$/.test(secretId)) {{
+      clearFragment();
       showMessage("Invalid or incomplete secret link.", "warn");
       return;
     }}
@@ -569,6 +573,11 @@ pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
     }}
 
     if (!statusResp.ok) {{
+      if (statusResp.status === 429) {{
+        showMessage("Too many requests. Please wait a moment and reload.", "warn");
+        return;
+      }}
+      clearFragment();
       showMessage("This secret has already been viewed, revoked, or expired.", "warn");
       return;
     }}
@@ -593,6 +602,7 @@ pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
     revealBtn.addEventListener("click", async () => {{
       revealBtn.disabled = true;
       revealBtn.textContent = "Revealing…";
+      clearFragment();
       let resp;
       try {{
         resp = await fetch("/api/s/reveal", {{
@@ -608,7 +618,6 @@ pub fn render_web_reveal_page(script_nonce: &str, version: &str) -> String {
         return;
       }}
 
-      try {{ history.replaceState(null, "", "/s"); }} catch (_e) {{}}
       revealControls.classList.add("hidden");
 
       if (!resp.ok) {{

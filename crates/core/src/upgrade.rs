@@ -2,7 +2,9 @@ use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use url::form_urlencoded::Serializer;
+use zeroize::Zeroizing;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -204,19 +206,19 @@ fn is_valid_token_claim_id(raw: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn derive_signing_key(secret: &str, domain: &[u8]) -> Option<[u8; 32]> {
+fn derive_signing_key(secret: &str, domain: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
     if secret.is_empty() || domain.is_empty() {
         return None;
     }
     let hk = Hkdf::<Sha256>::new(Some(SIGNING_HKDF_SALT), secret.as_bytes());
-    let mut okm = [0u8; 32];
-    hk.expand(domain, &mut okm).ok()?;
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand(domain, okm.as_mut()).ok()?;
     Some(okm)
 }
 
 fn hmac_hex(pepper: &str, domain: &[u8], payload: &str) -> Option<String> {
     let key = derive_signing_key(pepper, domain)?;
-    let mut mac = HmacSha256::new_from_slice(&key).ok()?;
+    let mut mac = HmacSha256::new_from_slice(key.as_ref()).ok()?;
     mac.update(domain);
     mac.update(payload.as_bytes());
     Some(hex::encode(mac.finalize().into_bytes()))
@@ -232,7 +234,7 @@ fn verify_hmac_hex(pepper: &str, domain: &[u8], payload: &str, sig_hex: &str) ->
     let Ok(expected) = hex::decode(sig_hex) else {
         return false;
     };
-    let Ok(mut mac) = HmacSha256::new_from_slice(&key) else {
+    let Ok(mut mac) = HmacSha256::new_from_slice(key.as_ref()) else {
         return false;
     };
     mac.update(domain);
@@ -241,16 +243,7 @@ fn verify_hmac_hex(pepper: &str, domain: &[u8], payload: &str, sig_hex: &str) ->
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
 fn sign_scoped_upgrade_token(

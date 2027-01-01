@@ -1,5 +1,5 @@
 use secretmessage_core::{
-    build_bots_info_url, build_lookup_by_email_url, build_users_info_url, encode_form_pairs,
+    build_bots_info_url, build_users_info_url, encode_form_pairs,
     parse_slack_user_is_workspace_admin, validate_response_url,
 };
 use serde_json::{json, Value};
@@ -16,6 +16,7 @@ const AUTH_TEST_URL: &str = "https://slack.com/api/auth.test";
 const OAUTH_V2_ACCESS_URL: &str = "https://slack.com/api/oauth.v2.access";
 const TOOLING_TOKENS_ROTATE_URL: &str = "https://slack.com/api/tooling.tokens.rotate";
 const APPS_MANIFEST_UPDATE_URL: &str = "https://slack.com/api/apps.manifest.update";
+const USERS_LOOKUP_BY_EMAIL_URL: &str = "https://slack.com/api/users.lookupByEmail";
 const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/neufeldtech/secretmessage-hosted/releases/latest";
 
@@ -599,23 +600,28 @@ pub async fn update_app_manifest(
     .map(|_| ())
 }
 
-/// Resolves a Slack user ID from an email address via `users.lookupByEmail`.
-pub async fn lookup_user_by_email(
+async fn slack_api_auth_form_post(
+    method_name: &str,
+    url: &str,
     bot_token: &str,
-    email: &str,
-) -> std::result::Result<String, SlackApiError> {
-    let url = build_lookup_by_email_url(email);
+    params: &[(&str, &str)],
+) -> std::result::Result<SlackApiResponse, SlackApiError> {
     let headers = Headers::new();
+    let _ = headers.set("Content-Type", "application/x-www-form-urlencoded");
     let _ = headers.set("Authorization", &format!("Bearer {bot_token}"));
 
-    let mut init = RequestInit::new();
-    init.with_method(Method::Get).with_headers(headers);
+    let body = encode_form_pairs(params);
 
-    let req = Request::new_with_init(&url, &init).map_err(|_| SlackApiError {
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(headers)
+        .with_body(Some(body.into()));
+
+    let req = Request::new_with_init(url, &init).map_err(|_| SlackApiError {
         status: 0,
         code: "request_build_failed".to_string(),
         needed_scope: None,
-        detail: Some("failed to construct users.lookupByEmail request".to_string()),
+        detail: Some(format!("failed to construct {method_name} request")),
         oauth_scopes: None,
     })?;
     let mut resp = Fetch::Request(req)
@@ -625,7 +631,7 @@ pub async fn lookup_user_by_email(
             status: 0,
             code: "network_error".to_string(),
             needed_scope: None,
-            detail: Some("failed to send users.lookupByEmail request".to_string()),
+            detail: Some(format!("failed to send {method_name} request")),
             oauth_scopes: None,
         })?;
     let status = resp.status_code();
@@ -636,8 +642,24 @@ pub async fn lookup_user_by_email(
         .flatten()
         .filter(|s| !s.trim().is_empty());
     let text = resp.text().await.unwrap_or_default();
-    let parsed = parse_slack_api_response("users.lookupByEmail", status, &text, oauth_scopes)?;
+    parse_slack_api_response(method_name, status, &text, oauth_scopes)
+}
 
+/// Resolves a Slack user ID from an email address via `users.lookupByEmail` using a POST form body
+/// so email addresses are kept out of URL query strings.
+pub async fn lookup_user_by_email(
+    bot_token: &str,
+    email: &str,
+) -> std::result::Result<String, SlackApiError> {
+    let parsed = slack_api_auth_form_post(
+        "users.lookupByEmail",
+        USERS_LOOKUP_BY_EMAIL_URL,
+        bot_token,
+        &[("email", email)],
+    )
+    .await?;
+
+    let status = 200;
     parsed
         .body
         .get("user")

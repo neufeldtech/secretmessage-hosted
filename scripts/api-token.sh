@@ -5,10 +5,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
 WRANGLER_BIN="${REPO_ROOT}/node_modules/.bin/wrangler"
-if [ ! -x "${WRANGLER_BIN}" ]; then
-  WRANGLER="npx --yes wrangler@^4"
+if [ -x "${WRANGLER_BIN}" ]; then
+  WRANGLER_CMD=("${WRANGLER_BIN}")
 else
-  WRANGLER="${WRANGLER_BIN}"
+  WRANGLER_CMD=(npx --yes wrangler@^4)
 fi
 
 DEFAULT_CONFIG="${REPO_ROOT}/wrangler.jsonc"
@@ -105,11 +105,15 @@ sql_escape() {
 
 case "${CMD}" in
   create)
-    TOKEN_NAME="$(node -e 'process.stdout.write(process.argv[1].trim())' "${TOKEN_NAME}")"
-    if [ -z "${TOKEN_NAME}" ]; then
-      echo "ERROR: --name is required for create." >&2
-      usage
-    fi
+    TOKEN_NAME="$(node -e '
+const name = process.argv[1].trim();
+const count = Array.from(name).length;
+if (count < 1 || count > 80 || /[\x00-\x1f\x7f]/.test(name)) {
+  console.error("ERROR: --name must be 1 to 80 characters and contain no control characters.");
+  process.exit(1);
+}
+process.stdout.write(name);
+' "${TOKEN_NAME}")"
 
     # Generate raw token locally, validate optional expiry/scoping, derive domain-separated SHA-256 hash,
     # and pass ONLY hash + metadata to D1.
@@ -229,7 +233,7 @@ process.stdout.write(JSON.stringify({ tokenId, rawToken, tokenHash, tokenPrefix,
     fi
 
     SQL="INSERT INTO api_tokens (token_id, name, token_hash, token_prefix, created_at, expires_at, allowed_modes, allowed_targets) VALUES ('${TOKEN_ID}', '${ESC_NAME}', '${TOKEN_HASH}', '${TOKEN_PREFIX}', ${CREATED_AT}, ${EXPIRES_AT_SQL}, ${MODES_SQL}, ${TARGETS_SQL});"
-    ${WRANGLER} d1 execute DB "${TARGET_FLAG}" -c "${CONFIG_PATH}" --command "${SQL}" >/dev/null
+    "${WRANGLER_CMD[@]}" d1 execute DB "${TARGET_FLAG}" -c "${CONFIG_PATH}" --command "${SQL}" >/dev/null
 
     echo "Created API token (save this now — it will NOT be shown again):"
     echo "  token_id: ${TOKEN_ID}"
@@ -257,7 +261,7 @@ process.stdout.write(JSON.stringify({ tokenId, rawToken, tokenHash, tokenPrefix,
 
   list)
     SQL="SELECT token_id, name, token_prefix, created_at, last_used_at, revoked_at, expires_at, allowed_modes, allowed_targets FROM api_tokens ORDER BY created_at DESC;"
-    RAW_OUT="$(${WRANGLER} d1 execute DB "${TARGET_FLAG}" -c "${CONFIG_PATH}" --json --command "${SQL}")"
+    RAW_OUT="$("${WRANGLER_CMD[@]}" d1 execute DB "${TARGET_FLAG}" -c "${CONFIG_PATH}" --json --command "${SQL}")"
     printf '%s' "${RAW_OUT}" | node -e '
 const fs = require("fs");
 const raw = fs.readFileSync(0, "utf8");
@@ -325,7 +329,7 @@ for (const row of table) console.log(line(row));
     fi
     ESC_TARGET="$(sql_escape "${REVOKE_TARGET}")"
     FIND_SQL="SELECT token_id, name, revoked_at FROM api_tokens WHERE token_id = '${ESC_TARGET}' OR (name = '${ESC_TARGET}' AND revoked_at IS NULL);"
-    RAW_OUT="$(${WRANGLER} d1 execute DB "${TARGET_FLAG}" -c "${CONFIG_PATH}" --json --command "${FIND_SQL}")"
+    RAW_OUT="$("${WRANGLER_CMD[@]}" d1 execute DB "${TARGET_FLAG}" -c "${CONFIG_PATH}" --json --command "${FIND_SQL}")"
 
     MATCH_ID="$(printf '%s' "${RAW_OUT}" | node -e '
 const fs = require("fs");
@@ -352,6 +356,11 @@ if (rows.length > 1) {
 }
 process.stdout.write(rows[0].token_id);
 ' "${REVOKE_TARGET}")"
+
+    if ! [[ "${MATCH_ID}" =~ ^tok_[A-Za-z0-9_-]{1,60}$ ]]; then
+      echo "ERROR: Unexpected token_id format returned from D1: ${MATCH_ID}" >&2
+      exit 1
+    fi
 
     REVOKED_AT="$(node -e 'process.stdout.write(String(Math.floor(Date.now() / 1000)))')"
     UPD_SQL="UPDATE api_tokens SET revoked_at = ${REVOKED_AT} WHERE token_id = '${MATCH_ID}' AND revoked_at IS NULL;"

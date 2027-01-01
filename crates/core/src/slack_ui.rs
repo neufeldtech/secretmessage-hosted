@@ -519,7 +519,7 @@ fn revoke_token_confirm_dialog() -> Value {
 
 fn api_token_row_block(token: &ActiveApiTokenSummary, action_id: &str) -> Value {
     let name = escape_slack_mrkdwn(token.name.trim());
-    let prefix = escape_slack_mrkdwn(token.token_prefix.trim());
+    let prefix = escape_slack_mrkdwn_code(token.token_prefix.trim());
     let last_used = match token.last_used_at {
         Some(ts) => {
             format!("Last used <!date^{ts}^{{date_short_pretty}} at {{time}}|timestamp {ts}>")
@@ -531,7 +531,7 @@ fn api_token_row_block(token: &ActiveApiTokenSummary, action_id: &str) -> Value 
         None => String::new(),
     };
     let scope_part = match token.scope_summary.as_deref().filter(|s| !s.is_empty()) {
-        Some(scope) => format!("\nScope: {}", escape_slack_mrkdwn(scope)),
+        Some(scope) => format!("\nScope: {}", escape_slack_mrkdwn_code(scope)),
         None => String::new(),
     };
     json!({
@@ -667,7 +667,7 @@ pub fn build_api_tokens_modal(
     admin_restricted: bool,
     status_banner: Option<&str>,
 ) -> Value {
-    let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let escaped_endpoint = escape_slack_mrkdwn_code(api_endpoint);
     let mut blocks = Vec::new();
 
     if let Some(banner) = status_banner.filter(|s| !s.is_empty()) {
@@ -732,7 +732,7 @@ pub fn build_api_tokens_modal(
 
 /// Builds a lightweight modal opened from App Home to create a new REST API token.
 pub fn build_create_api_token_modal(api_endpoint: &str) -> Value {
-    let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let escaped_endpoint = escape_slack_mrkdwn_code(api_endpoint);
     let mut blocks = api_token_create_input_blocks();
     blocks.push(json!({
         "type": "context",
@@ -770,8 +770,8 @@ pub fn build_api_token_created_modal(
     scope_summary: Option<&str>,
 ) -> Value {
     let escaped_name = escape_slack_mrkdwn(name.trim());
-    let escaped_id = escape_slack_mrkdwn(token_id.trim());
-    let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let escaped_id = escape_slack_mrkdwn_code(token_id.trim());
+    let escaped_endpoint = escape_slack_mrkdwn_code(api_endpoint);
     let mut meta_text = format!("Token ID: `{escaped_id}`");
     if let Some(exp) = expires_at {
         meta_text.push_str(&format!(
@@ -779,7 +779,7 @@ pub fn build_api_token_created_modal(
         ));
     }
     if let Some(scope) = scope_summary.filter(|s| !s.is_empty()) {
-        meta_text.push_str(&format!(" · {}", escape_slack_mrkdwn(scope)));
+        meta_text.push_str(&format!(" · {}", escape_slack_mrkdwn_code(scope)));
     }
     let curl_example = format!(
         "curl -X POST {escaped_endpoint} \\\n  -H \"Authorization: Bearer $SECRETMESSAGE_TOKEN\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"secret\":\"...\",\"channel\":\"C0123ABCD\"}}'"
@@ -858,7 +858,7 @@ pub fn build_app_home_view(
     upgrade_notice: Option<&UpgradeNotice>,
     version: &str,
 ) -> Value {
-    let escaped_cmd = escape_slack_mrkdwn(command);
+    let escaped_cmd = escape_slack_mrkdwn_code(command);
     let mut blocks = vec![json!({
         "type": "header",
         "text": {
@@ -990,7 +990,7 @@ pub fn build_app_home_view(
     }
 
     if let Some(api) = api_tokens {
-        let escaped_endpoint = escape_slack_mrkdwn(api.api_endpoint);
+        let escaped_endpoint = escape_slack_mrkdwn_code(api.api_endpoint);
         blocks.push(json!({ "type": "divider" }));
         blocks.push(json!({
             "type": "section",
@@ -1040,7 +1040,7 @@ pub fn build_app_home_view(
             Some(latest) if doc.update_available => {
                 format!(
                     "• *Version:* `v{version}` — :arrow_up: `{}` available",
-                    escape_slack_mrkdwn(latest)
+                    escape_slack_mrkdwn_code(latest)
                 )
             }
             Some(_) => format!("• *Version:* `v{version}` — up to date"),
@@ -1197,6 +1197,23 @@ fn escape_slack_mrkdwn(input: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '*' => out.push('∗'),
+            '`' => out.push('ˋ'),
+            '~' => out.push('∼'),
+            '_' => out.push('ˍ'),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_slack_mrkdwn_code(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '`' => out.push('ˋ'),
             _ => out.push(ch),
         }
     }
@@ -2228,5 +2245,29 @@ mod tests {
         let fallback = err["attachments"][0]["fallback"].as_str().unwrap();
         assert!(fallback.contains(":x: Failed"));
         assert!(fallback.contains("Something went wrong."));
+    }
+
+    #[test]
+    fn escapes_mrkdwn_formatting_while_preserving_identifiers() {
+        assert_eq!(
+            escape_slack_mrkdwn("a `code` ~strike~ _ital_ *bold* <!here>"),
+            "a ˋcodeˋ ∼strike∼ ˍitalˍ ∗bold∗ &lt;!here&gt;"
+        );
+        assert_eq!(
+            escape_slack_mrkdwn_code("sm_abc_123 tok_0123 #ops_alerts `x`"),
+            "sm_abc_123 tok_0123 #ops_alerts ˋxˋ"
+        );
+        let msg = build_api_secret_chat_message(
+            "C0123ABCD",
+            "ci_bot `x` ~y~",
+            Some("prod_key `z` ~w~"),
+            "tok_xyz",
+            1_800_000_000,
+        );
+        let header = msg["attachments"][0]["blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(header.contains("ciˍbot ˋxˋ ∼y∼"));
+        assert!(header.contains("prodˍkey ˋzˋ ∼w∼"));
     }
 }

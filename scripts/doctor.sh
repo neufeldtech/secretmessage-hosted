@@ -58,7 +58,7 @@ else
     echo "          Open Event Subscriptions in your Slack App settings, click Retry, and click Save Changes."
   fi
 
-  LATEST_TAG="$(curl -fsSL "https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null | node -e '
+  LATEST_TAG="$(curl -fsSL --proto '=https' --tlsv1.2 "https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest" 2>/dev/null | node -e '
   const fs = require("fs");
   try {
     const d = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -85,7 +85,7 @@ fi
 
 if [ -n "${SLACK_BOT_TOKEN:-}" ]; then
   echo "==> Checking Slack bot token via auth.test (token not printed)..."
-  AUTH_JSON="$(curl -fsS -X POST -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" https://slack.com/api/auth.test)"
+  AUTH_JSON="$(printf 'header = "Authorization: Bearer %s"\n' "${SLACK_BOT_TOKEN}" | curl -fsS --proto '=https' --tlsv1.2 -X POST -K - https://slack.com/api/auth.test)"
   AUTH_OUT="$(printf '%s' "${AUTH_JSON}" | node -e '
   const fs = require("fs");
   const d = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -105,7 +105,7 @@ if [ -n "${SLACK_BOT_TOKEN:-}" ]; then
     echo "    OK: Connected to Slack workspace '${TEAM_NAME}' (${TEAM_ID})."
     echo "    TIP: Optionally pin ALLOWED_TEAM_ID=${TEAM_ID} in wrangler.local.jsonc vars."
     if [ -n "${BOT_ID}" ]; then
-      BOT_JSON="$(curl -fsS -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" "https://slack.com/api/bots.info?bot=${BOT_ID}" 2>/dev/null || true)"
+      BOT_JSON="$(printf 'header = "Authorization: Bearer %s"\n' "${SLACK_BOT_TOKEN}" | curl -fsS --proto '=https' --tlsv1.2 -G --data-urlencode "bot=${BOT_ID}" -K - https://slack.com/api/bots.info 2>/dev/null || true)"
       ICON_STATUS="$(printf '%s' "${BOT_JSON}" | node -e '
       const fs = require("fs");
       try {

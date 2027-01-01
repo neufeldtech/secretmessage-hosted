@@ -22,10 +22,10 @@ done
 cd "${REPO_ROOT}"
 
 WRANGLER_BIN="${REPO_ROOT}/node_modules/.bin/wrangler"
-if [ ! -x "${WRANGLER_BIN}" ]; then
-  WRANGLER="npx --yes wrangler@^4"
+if [ -x "${WRANGLER_BIN}" ]; then
+  WRANGLER_CMD=("${WRANGLER_BIN}")
 else
-  WRANGLER="${WRANGLER_BIN}"
+  WRANGLER_CMD=(npx --yes wrangler@^4)
 fi
 
 if [ -n "${VERSION}" ]; then
@@ -38,8 +38,8 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 echo "==> Downloading ${ASSET_NAME} from ${RELEASE_BASE}..."
-curl -fsSL -o "${TMP_DIR}/${ASSET_NAME}" "${RELEASE_BASE}/${ASSET_NAME}"
-curl -fsSL -o "${TMP_DIR}/${ASSET_NAME}.sha256" "${RELEASE_BASE}/${ASSET_NAME}.sha256"
+curl -fsSL --proto '=https' --tlsv1.2 -o "${TMP_DIR}/${ASSET_NAME}" "${RELEASE_BASE}/${ASSET_NAME}"
+curl -fsSL --proto '=https' --tlsv1.2 -o "${TMP_DIR}/${ASSET_NAME}.sha256" "${RELEASE_BASE}/${ASSET_NAME}.sha256"
 
 echo "==> Verifying SHA-256 checksum..."
 (
@@ -51,10 +51,42 @@ echo "==> Verifying SHA-256 checksum..."
   fi
 )
 
+if [ "${SKIP_ATTESTATION:-0}" != "1" ]; then
+  if command -v gh >/dev/null 2>&1; then
+    echo "==> Verifying GitHub artifact attestation..."
+    if ! gh attestation verify "${TMP_DIR}/${ASSET_NAME}" --repo "${UPSTREAM_REPO}"; then
+      echo "ERROR: GitHub artifact attestation verification failed. Set SKIP_ATTESTATION=1 only if intentionally deploying an unattested release." >&2
+      exit 1
+    fi
+  else
+    echo "==> WARN: 'gh' CLI not found; skipping GitHub artifact attestation verification (SHA-256 checksum verified)." >&2
+  fi
+fi
+
 echo "==> Extracting prebuilt bundle into build/..."
-rm -rf "${REPO_ROOT}/build"
+if tar -tzf "${TMP_DIR}/${ASSET_NAME}" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "ERROR: Archive contains unsafe paths." >&2
+  exit 1
+fi
 tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}"
+if [ ! -d "${TMP_DIR}/build" ] || [ -L "${TMP_DIR}/build" ] || [ -n "$(find "${TMP_DIR}/build" -type l -print -quit)" ]; then
+  echo "ERROR: Extracted build/ directory is missing or contains symlinks." >&2
+  exit 1
+fi
+rm -rf "${REPO_ROOT}/build"
 cp -R "${TMP_DIR}/build" "${REPO_ROOT}/build"
+
+if [ -d "${TMP_DIR}/migrations" ] && [ ! -L "${TMP_DIR}/migrations" ]; then
+  if [ -n "$(find "${TMP_DIR}/migrations" -type l -print -quit)" ]; then
+    echo "ERROR: Extracted migrations/ directory contains symlinks." >&2
+    exit 1
+  fi
+  mkdir -p "${REPO_ROOT}/migrations"
+  for mig in "${TMP_DIR}/migrations"/*.sql; do
+    [ -f "${mig}" ] || continue
+    cp "${mig}" "${REPO_ROOT}/migrations/$(basename "${mig}")"
+  done
+fi
 
 # Use wrangler.local.jsonc without its `build` block when present so we keep
 # the user's database_id, Worker name, and vars without triggering Rust compilation.
@@ -73,9 +105,9 @@ if [ -f "${LOCAL_CONFIG}" ]; then
 fi
 
 echo "==> Applying D1 migrations..."
-${WRANGLER} d1 migrations apply DB --remote -c "${DEPLOY_CONFIG}"
+"${WRANGLER_CMD[@]}" d1 migrations apply DB --remote -c "${DEPLOY_CONFIG}"
 
 echo "==> Deploying prebuilt Worker..."
-${WRANGLER} deploy -c "${DEPLOY_CONFIG}"
+"${WRANGLER_CMD[@]}" deploy -c "${DEPLOY_CONFIG}"
 
 echo "==> Prebuilt deployment complete (zero local Rust required)."
