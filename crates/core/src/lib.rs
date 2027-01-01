@@ -10,9 +10,12 @@ pub mod upgrade;
 
 pub use api::{
     build_bots_info_url, build_lookup_by_email_url, build_users_info_url, extract_bearer_token,
-    is_valid_api_token_id, is_valid_id_hash, is_valid_secret_id, validate_api_token_name,
-    validate_create_secret_request, validate_label, ApiValidationError, CreateSecretRequest,
-    DeliveryTarget, ValidatedCreateSecretRequest, MAX_API_LABEL_CHARS, MAX_API_TOKEN_NAME_CHARS,
+    format_api_token_scope_summary, is_delivery_target_permitted, is_valid_api_token_id,
+    is_valid_id_hash, is_valid_secret_id, normalize_allowed_modes, normalize_allowed_targets,
+    parse_api_token_expiry_days, validate_api_token_name, validate_create_secret_request,
+    validate_label, ApiValidationError, CreateSecretRequest, DeliveryTarget,
+    ValidatedCreateSecretRequest, MAX_API_LABEL_CHARS, MAX_API_TOKEN_ALLOWED_TARGETS,
+    MAX_API_TOKEN_EXPIRY_DAYS, MAX_API_TOKEN_NAME_CHARS,
 };
 pub use crypto::{
     api_token_prefix, decrypt_token_v1, decrypt_v1, encode_api_token, encode_api_token_id,
@@ -58,9 +61,13 @@ pub use slack_ui::{
     build_web_link_ephemeral, build_web_opened_notification, chunk_secret_text,
     delivery_mode_block_id, expiry_datetime_block_id, expiry_presets_block_id,
     ActiveApiTokenSummary, ActiveWebSecretSummary, AppHomeApiTokens, AppHomeDoctorSummary,
-    UpgradeNotice, API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID, API_TOKEN_VALUE_ACTION_ID,
-    API_TOKEN_VALUE_BLOCK_ID, INLINE_MODE_INSTANT, INLINE_MODE_MODAL, MAX_BLOCK_TEXT_CHARS,
-    MAX_MODAL_INPUT_CHARS, MAX_UI_API_TOKENS, UPGRADE_NOTICE_BLOCK_ID,
+    UpgradeNotice, API_TOKEN_EXPIRY_30D, API_TOKEN_EXPIRY_365D, API_TOKEN_EXPIRY_90D,
+    API_TOKEN_EXPIRY_ACTION_ID, API_TOKEN_EXPIRY_BLOCK_ID, API_TOKEN_EXPIRY_NEVER,
+    API_TOKEN_MODES_ACTION_ID, API_TOKEN_MODES_ALL, API_TOKEN_MODES_BLOCK_ID,
+    API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID, API_TOKEN_TARGETS_ACTION_ID,
+    API_TOKEN_TARGETS_BLOCK_ID, API_TOKEN_VALUE_ACTION_ID, API_TOKEN_VALUE_BLOCK_ID,
+    INLINE_MODE_INSTANT, INLINE_MODE_MODAL, MAX_BLOCK_TEXT_CHARS, MAX_MODAL_INPUT_CHARS,
+    MAX_UI_API_TOKENS, UPGRADE_NOTICE_BLOCK_ID,
 };
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};
 pub use upgrade::{

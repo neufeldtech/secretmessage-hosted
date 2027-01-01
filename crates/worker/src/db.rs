@@ -1,4 +1,6 @@
-use secretmessage_core::{ActiveApiTokenSummary, ActiveWebSecretSummary, UserPreferences};
+use secretmessage_core::{
+    format_api_token_scope_summary, ActiveApiTokenSummary, ActiveWebSecretSummary, UserPreferences,
+};
 use serde::{Deserialize, Deserializer};
 use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
@@ -48,6 +50,12 @@ pub struct ActiveApiToken {
     pub name: String,
     #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
     pub last_used_at: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub allowed_modes: Option<String>,
+    #[serde(default)]
+    pub allowed_targets: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,6 +67,24 @@ struct ActiveApiTokenRow {
     created_at: i64,
     #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
     last_used_at: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_unix_ts")]
+    expires_at: Option<i64>,
+    #[serde(default)]
+    allowed_modes: Option<String>,
+    #[serde(default)]
+    allowed_targets: Option<String>,
+}
+
+pub struct NewApiTokenRow<'a> {
+    pub token_id: &'a str,
+    pub name: &'a str,
+    pub token_hash: &'a str,
+    pub token_prefix: &'a str,
+    pub created_at: i64,
+    pub created_by_user_id: Option<&'a str>,
+    pub expires_at: Option<i64>,
+    pub allowed_modes: Option<&'a str>,
+    pub allowed_targets: Option<&'a str>,
 }
 
 pub struct NewSecretRow<'a> {
@@ -251,34 +277,33 @@ pub async fn delete_secret_unconditional(db: &D1Database, id_hash: &str) -> Resu
 pub async fn find_active_api_token(
     db: &D1Database,
     token_hash: &str,
+    now_unix: i64,
 ) -> Result<Option<ActiveApiToken>> {
     db.prepare(
-        "SELECT token_id, name, last_used_at FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL",
+        "SELECT token_id, name, last_used_at, expires_at, allowed_modes, allowed_targets FROM api_tokens WHERE token_hash = ?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)",
     )
-    .bind(&[JsValue::from_str(token_hash)])?
+    .bind(&[
+        JsValue::from_str(token_hash),
+        JsValue::from_f64(now_unix as f64),
+    ])?
     .first::<ActiveApiToken>(None)
     .await
 }
 
-pub async fn insert_api_token(
-    db: &D1Database,
-    token_id: &str,
-    name: &str,
-    token_hash: &str,
-    token_prefix: &str,
-    created_at: i64,
-    created_by_user_id: Option<&str>,
-) -> Result<()> {
+pub async fn insert_api_token(db: &D1Database, row: NewApiTokenRow<'_>) -> Result<()> {
     db.prepare(
-        "INSERT INTO api_tokens (token_id, name, token_hash, token_prefix, created_at, created_by_user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO api_tokens (token_id, name, token_hash, token_prefix, created_at, created_by_user_id, expires_at, allowed_modes, allowed_targets) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )
     .bind(&[
-        JsValue::from_str(token_id),
-        JsValue::from_str(name),
-        JsValue::from_str(token_hash),
-        JsValue::from_str(token_prefix),
-        JsValue::from_f64(created_at as f64),
-        opt_str(created_by_user_id),
+        JsValue::from_str(row.token_id),
+        JsValue::from_str(row.name),
+        JsValue::from_str(row.token_hash),
+        JsValue::from_str(row.token_prefix),
+        JsValue::from_f64(row.created_at as f64),
+        opt_str(row.created_by_user_id),
+        opt_i64(row.expires_at),
+        opt_str(row.allowed_modes),
+        opt_str(row.allowed_targets),
     ])?
     .run()
     .await?;
@@ -288,24 +313,36 @@ pub async fn insert_api_token(
 pub async fn list_active_api_tokens(
     db: &D1Database,
     limit: usize,
+    now_unix: i64,
 ) -> Result<Vec<ActiveApiTokenSummary>> {
     let rows = db
         .prepare(
-            "SELECT token_id, name, token_prefix, created_at, last_used_at FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC LIMIT ?1",
+            "SELECT token_id, name, token_prefix, created_at, last_used_at, expires_at, allowed_modes, allowed_targets FROM api_tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1) ORDER BY created_at DESC LIMIT ?2",
         )
-        .bind(&[JsValue::from_f64(limit as f64)])?
+        .bind(&[
+            JsValue::from_f64(now_unix as f64),
+            JsValue::from_f64(limit as f64),
+        ])?
         .all()
         .await?
         .results::<ActiveApiTokenRow>()?;
 
     Ok(rows
         .into_iter()
-        .map(|r| ActiveApiTokenSummary {
-            token_id: r.token_id,
-            name: r.name,
-            token_prefix: r.token_prefix,
-            created_at: r.created_at,
-            last_used_at: r.last_used_at,
+        .map(|r| {
+            let scope_summary = format_api_token_scope_summary(
+                r.allowed_modes.as_deref(),
+                r.allowed_targets.as_deref(),
+            );
+            ActiveApiTokenSummary {
+                token_id: r.token_id,
+                name: r.name,
+                token_prefix: r.token_prefix,
+                created_at: r.created_at,
+                last_used_at: r.last_used_at,
+                expires_at: r.expires_at,
+                scope_summary,
+            }
         })
         .collect())
 }

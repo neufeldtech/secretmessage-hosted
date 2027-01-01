@@ -83,6 +83,24 @@ const cfg = {
       migrations_dir: "migrations"
     }
   ],
+  ratelimits: [
+    {
+      name: "PUBLIC_RATE_LIMITER",
+      namespace_id: "1001",
+      simple: {
+        limit: 30,
+        period: 60
+      }
+    },
+    {
+      name: "API_RATE_LIMITER",
+      namespace_id: "1002",
+      simple: {
+        limit: 60,
+        period: 60
+      }
+    }
+  ],
   triggers: {
     crons: ["0 3 * * *"]
   },

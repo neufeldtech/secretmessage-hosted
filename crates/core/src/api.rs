@@ -1,6 +1,9 @@
 use crate::crypto::MAX_SECRET_CHARS;
-use crate::expiry::{default_expiry, validate_expiry_timestamp, ExpiryError, MAX_EXPIRY_DAYS};
+use crate::expiry::{
+    default_expiry, validate_expiry_timestamp, ExpiryError, MAX_EXPIRY_DAYS, SECS_PER_DAY,
+};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use thiserror::Error;
 use url::Url;
 
@@ -8,6 +11,8 @@ pub const MAX_API_LABEL_CHARS: usize = 140;
 pub const MAX_API_TOKEN_NAME_CHARS: usize = 80;
 pub const MAX_CHANNEL_NAME_CHARS: usize = 80;
 pub const MAX_API_TOKEN_LEN: usize = 256;
+pub const MAX_API_TOKEN_ALLOWED_TARGETS: usize = 50;
+pub const MAX_API_TOKEN_EXPIRY_DAYS: i64 = 3650;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryTarget {
@@ -76,6 +81,14 @@ pub enum ApiValidationError {
     ConflictingExpiry,
     #[error("{0}")]
     InvalidExpiry(String),
+    #[error(
+        "Allowed delivery modes must be a comma-separated subset of: channel, user, email, link."
+    )]
+    InvalidAllowedModes,
+    #[error("Allowed targets must be a comma-separated list of up to {max} Slack channel IDs (C/G...), channel names (#name), user IDs (U/W...), or email addresses.")]
+    InvalidAllowedTargets { max: usize },
+    #[error("Token expiry must be between 1 and {max_days} days.")]
+    InvalidTokenExpiry { max_days: i64 },
 }
 
 impl ApiValidationError {
@@ -92,6 +105,9 @@ impl ApiValidationError {
             Self::InvalidEmail => "invalid_email",
             Self::ConflictingExpiry => "conflicting_expiry",
             Self::InvalidExpiry(_) => "invalid_expiry",
+            Self::InvalidAllowedModes => "invalid_allowed_modes",
+            Self::InvalidAllowedTargets { .. } => "invalid_allowed_targets",
+            Self::InvalidTokenExpiry { .. } => "invalid_token_expiry",
         }
     }
 }
@@ -293,6 +309,168 @@ pub fn is_valid_secret_id(secret_id: &str) -> bool {
         && secret_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Validates and normalizes optional comma-separated API token delivery modes.
+pub fn normalize_allowed_modes(raw: Option<&str>) -> Result<Option<String>, ApiValidationError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let mut modes = BTreeSet::new();
+    for part in raw.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let canonical = match item.to_ascii_lowercase().as_str() {
+            "channel" => "channel",
+            "user" => "user",
+            "email" => "email",
+            "link" => "link",
+            _ => return Err(ApiValidationError::InvalidAllowedModes),
+        };
+        modes.insert(canonical);
+    }
+    if modes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(modes.into_iter().collect::<Vec<_>>().join(",")))
+}
+
+/// Validates and normalizes optional comma/newline-separated allowed Slack targets.
+pub fn normalize_allowed_targets(raw: Option<&str>) -> Result<Option<String>, ApiValidationError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let mut targets = BTreeSet::new();
+    for part in raw.split([',', '\n', '\r']) {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let normalized = if is_slack_id(item, &['C', 'G']) || is_slack_id(item, &['U', 'W']) {
+            item.to_string()
+        } else if is_valid_email(item) {
+            item.to_ascii_lowercase()
+        } else if let Some(ch) = normalize_channel_target(item) {
+            ch
+        } else {
+            return Err(ApiValidationError::InvalidAllowedTargets {
+                max: MAX_API_TOKEN_ALLOWED_TARGETS,
+            });
+        };
+        targets.insert(normalized);
+        if targets.len() > MAX_API_TOKEN_ALLOWED_TARGETS {
+            return Err(ApiValidationError::InvalidAllowedTargets {
+                max: MAX_API_TOKEN_ALLOWED_TARGETS,
+            });
+        }
+    }
+    if targets.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(targets.into_iter().collect::<Vec<_>>().join(",")))
+}
+
+/// Computes an API token expiration timestamp from a positive day count.
+pub fn parse_api_token_expiry_days(
+    days: i64,
+    now_unix_secs: i64,
+) -> Result<i64, ApiValidationError> {
+    if !(1..=MAX_API_TOKEN_EXPIRY_DAYS).contains(&days) {
+        return Err(ApiValidationError::InvalidTokenExpiry {
+            max_days: MAX_API_TOKEN_EXPIRY_DAYS,
+        });
+    }
+    days.checked_mul(SECS_PER_DAY)
+        .and_then(|secs| now_unix_secs.checked_add(secs))
+        .ok_or(ApiValidationError::InvalidTokenExpiry {
+            max_days: MAX_API_TOKEN_EXPIRY_DAYS,
+        })
+}
+
+/// Returns whether a delivery target is permitted by an API token's mode and target scopes.
+pub fn is_delivery_target_permitted(
+    target: &DeliveryTarget,
+    allowed_modes: Option<&str>,
+    allowed_targets: Option<&str>,
+) -> bool {
+    let mode = match target {
+        DeliveryTarget::Channel(_) => "channel",
+        DeliveryTarget::User(_) => "user",
+        DeliveryTarget::Email(_) => "email",
+        DeliveryTarget::WebLink => "link",
+    };
+
+    let modes: Vec<&str> = allowed_modes
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !modes.is_empty() && !modes.iter().any(|m| m.eq_ignore_ascii_case(mode)) {
+        return false;
+    }
+
+    let targets: Vec<&str> = allowed_targets
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !targets.is_empty() {
+        return match target {
+            DeliveryTarget::Channel(ch) => targets.contains(&ch.as_str()),
+            DeliveryTarget::User(uid) => targets.contains(&uid.as_str()),
+            DeliveryTarget::Email(email) => targets.iter().any(|t| t.eq_ignore_ascii_case(email)),
+            DeliveryTarget::WebLink => modes.iter().any(|m| m.eq_ignore_ascii_case("link")),
+        };
+    }
+
+    true
+}
+
+/// Formats a compact human-readable scope summary for UI display.
+pub fn format_api_token_scope_summary(
+    allowed_modes: Option<&str>,
+    allowed_targets: Option<&str>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(modes) = allowed_modes.map(str::trim).filter(|s| !s.is_empty()) {
+        let joined = modes
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !joined.is_empty() {
+            parts.push(format!("Modes: {joined}"));
+        }
+    }
+    if let Some(raw_targets) = allowed_targets.map(str::trim).filter(|s| !s.is_empty()) {
+        let list: Vec<&str> = raw_targets
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !list.is_empty() {
+            let preview = list.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+            if list.len() > 3 {
+                parts.push(format!("Targets: {preview} (+{} more)", list.len() - 3));
+            } else {
+                parts.push(format!("Targets: {preview}"));
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
 }
 
 /// Builds Slack's `users.lookupByEmail` URL with safe query-parameter encoding.
@@ -608,5 +786,137 @@ mod tests {
         assert!(!is_valid_api_token_id("bad_0123456789abcdef"));
         assert!(!is_valid_api_token_id(&format!("tok_{}", "a".repeat(61))));
         assert!(!is_valid_api_token_id("tok_bad space"));
+    }
+
+    #[test]
+    fn normalizes_api_token_modes_targets_and_expiry() {
+        assert_eq!(normalize_allowed_modes(None).unwrap(), None);
+        assert_eq!(normalize_allowed_modes(Some(" ,  ")).unwrap(), None);
+        assert_eq!(
+            normalize_allowed_modes(Some("User, channel, link, USER")).unwrap(),
+            Some("channel,link,user".to_string())
+        );
+        assert_eq!(
+            normalize_allowed_modes(Some("dm")).unwrap_err().code(),
+            "invalid_allowed_modes"
+        );
+
+        assert_eq!(normalize_allowed_targets(None).unwrap(), None);
+        assert_eq!(normalize_allowed_targets(Some(" ,\n ")).unwrap(), None);
+        assert_eq!(
+            normalize_allowed_targets(Some(
+                "C0123ABCD, #ops-alerts\nops_backup, U0123ABCD, Alice@Example.COM, alice@example.com"
+            ))
+            .unwrap(),
+            Some("#ops-alerts,#ops_backup,C0123ABCD,U0123ABCD,alice@example.com".to_string())
+        );
+        for bad in ["D0123ABCD", "@alice", "#Upper", "has space", "##dup"] {
+            assert_eq!(
+                normalize_allowed_targets(Some(bad)).unwrap_err().code(),
+                "invalid_allowed_targets",
+                "expected {bad:?} to fail"
+            );
+        }
+        let too_many = (0..=MAX_API_TOKEN_ALLOWED_TARGETS)
+            .map(|i| format!("ch-{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            normalize_allowed_targets(Some(&too_many))
+                .unwrap_err()
+                .code(),
+            "invalid_allowed_targets"
+        );
+
+        assert_eq!(
+            parse_api_token_expiry_days(30, NOW).unwrap(),
+            NOW + 30 * SECS_PER_DAY
+        );
+        assert_eq!(
+            parse_api_token_expiry_days(0, NOW).unwrap_err().code(),
+            "invalid_token_expiry"
+        );
+        assert_eq!(
+            parse_api_token_expiry_days(-5, NOW).unwrap_err().code(),
+            "invalid_token_expiry"
+        );
+        assert_eq!(
+            parse_api_token_expiry_days(MAX_API_TOKEN_EXPIRY_DAYS + 1, NOW)
+                .unwrap_err()
+                .code(),
+            "invalid_token_expiry"
+        );
+    }
+
+    #[test]
+    fn enforces_api_token_scope_and_formats_summary() {
+        let ch = DeliveryTarget::Channel("C0123ABCD".into());
+        let other_ch = DeliveryTarget::Channel("#random".into());
+        let user = DeliveryTarget::User("U0123ABCD".into());
+        let email = DeliveryTarget::Email("Alice@Example.com".into());
+        let link = DeliveryTarget::WebLink;
+
+        assert!(is_delivery_target_permitted(&ch, None, None));
+        assert!(is_delivery_target_permitted(&link, None, None));
+
+        assert!(is_delivery_target_permitted(&link, Some("link"), None));
+        assert!(!is_delivery_target_permitted(&ch, Some("link"), None));
+        assert!(is_delivery_target_permitted(
+            &email,
+            Some("user,email"),
+            None
+        ));
+        assert!(!is_delivery_target_permitted(&ch, Some("user,email"), None));
+
+        // Target-only scope blocks WebLink to avoid bypassing allowlists.
+        assert!(!is_delivery_target_permitted(
+            &link,
+            None,
+            Some("C0123ABCD")
+        ));
+        assert!(is_delivery_target_permitted(&ch, None, Some("C0123ABCD")));
+        assert!(!is_delivery_target_permitted(
+            &other_ch,
+            None,
+            Some("C0123ABCD")
+        ));
+        assert!(is_delivery_target_permitted(
+            &email,
+            None,
+            Some("alice@example.com")
+        ));
+        assert!(!is_delivery_target_permitted(
+            &user,
+            None,
+            Some("alice@example.com")
+        ));
+
+        // Explicitly including `link` in modes alongside targets permits web links too.
+        assert!(is_delivery_target_permitted(
+            &link,
+            Some("channel,link"),
+            Some("C0123ABCD")
+        ));
+        assert!(is_delivery_target_permitted(
+            &ch,
+            Some("channel,link"),
+            Some("C0123ABCD")
+        ));
+        assert!(!is_delivery_target_permitted(
+            &other_ch,
+            Some("channel,link"),
+            Some("C0123ABCD")
+        ));
+
+        assert_eq!(format_api_token_scope_summary(None, None), None);
+        assert_eq!(
+            format_api_token_scope_summary(Some("channel,link"), None).as_deref(),
+            Some("Modes: channel, link")
+        );
+        assert_eq!(
+            format_api_token_scope_summary(Some("channel"), Some("#a,#b,#c,#d,C0123ABCD"))
+                .as_deref(),
+            Some("Modes: channel · Targets: #a, #b, #c (+2 more)")
+        );
     }
 }

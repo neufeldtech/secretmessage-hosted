@@ -11,7 +11,7 @@ use crate::db::{
     insert_api_token, insert_secret, list_active_api_tokens, list_user_active_web_secrets, ping_db,
     record_manifest_synced, revoke_api_token_by_id, save_config_refresh_token,
     save_oauth_bot_token, take_secret_atomic, touch_api_token_last_used, update_app_telemetry,
-    upsert_user_preferences, ActiveApiToken, AppState, NewSecretRow,
+    upsert_user_preferences, ActiveApiToken, AppState, NewApiTokenRow, NewSecretRow,
 };
 use crate::html::{
     render_home_page, render_oauth_result_page, render_setup_page, render_upgrade_page,
@@ -42,28 +42,34 @@ use secretmessage_core::{
     decrypt_token_v1, decrypt_v1, default_expiry, derive_upgrade_csrf_token, encode_api_token,
     encode_api_token_id, encode_secret_id, encrypt_token_v1, encrypt_v1, evaluate_upgrade,
     expiry_preset_secs, extract_bearer_token, extract_cookie, extract_interaction_payload,
-    has_dm_alert_scopes, hash_api_token, hash_secret_id, is_newer_version, is_same_origin_post,
-    is_valid_api_token_id, is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id,
-    modal_expiry_after, normalize_expiry_preset, normalize_scopes_csv, parse_form_param,
-    parse_scopes_csv, parse_slack_event, parse_slash_command, render_slack_manifest_json,
-    sign_oauth_state, sign_upgrade_handoff_token, sign_upgrade_token, slack_app_general_url,
-    validate_api_token_name, validate_create_secret_request, validate_expiry_timestamp,
-    validate_label, validate_response_url, verify_oauth_state, verify_slack_signature,
-    verify_upgrade_csrf_token, verify_upgrade_handoff_token, verify_upgrade_token,
-    AppHomeApiTokens, AppHomeDoctorSummary, CreateSecretRequest, CryptoError, DeliveryTarget,
-    InteractionPayload, ModalMetadata, PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice,
-    UserPreferences, ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
+    format_api_token_scope_summary, has_dm_alert_scopes, hash_api_token, hash_secret_id,
+    is_delivery_target_permitted, is_newer_version, is_same_origin_post, is_valid_api_token_id,
+    is_valid_id_hash, is_valid_secret_id, is_valid_slack_app_id, modal_expiry_after,
+    normalize_allowed_modes, normalize_allowed_targets, normalize_expiry_preset,
+    normalize_scopes_csv, parse_api_token_expiry_days, parse_form_param, parse_scopes_csv,
+    parse_slack_event, parse_slash_command, render_slack_manifest_json, sign_oauth_state,
+    sign_upgrade_handoff_token, sign_upgrade_token, slack_app_general_url, validate_api_token_name,
+    validate_create_secret_request, validate_expiry_timestamp, validate_label,
+    validate_response_url, verify_oauth_state, verify_slack_signature, verify_upgrade_csrf_token,
+    verify_upgrade_handoff_token, verify_upgrade_token, AppHomeApiTokens, AppHomeDoctorSummary,
+    CreateSecretRequest, CryptoError, DeliveryTarget, InteractionPayload, ModalMetadata,
+    PreferencesModalMetadata, SlackEventEnvelope, UpgradeNotice, UserPreferences,
+    ACTION_DELETE_EPHEMERAL, ACTION_EXPIRY_PRESET_1D, ACTION_EXPIRY_PRESET_4H,
     ACTION_EXPIRY_PRESET_7D, ACTION_EXPIRY_PRESET_SELECT, ACTION_HOME_PREF_DELIVERY,
     ACTION_HOME_PREF_EXPIRY, ACTION_HOME_PREF_INLINE_MODE, ACTION_HOME_REVOKE_API_TOKEN,
     ACTION_HOME_REVOKE_WEB_SECRET, ACTION_HOME_RUN_DOCTOR, ACTION_MODAL_REVOKE_API_TOKEN,
     ACTION_OPEN_API_TOKENS_MODAL, ACTION_OPEN_APP_SETTINGS, ACTION_OPEN_CREATE_API_TOKEN_MODAL,
     ACTION_OPEN_LOGO_DOWNLOAD, ACTION_OPEN_PREFERENCES, ACTION_OPEN_UPGRADE_URL,
     ACTION_READ_SECRET, ACTION_REVOKE_SECRET, API_TOKENS_MODAL_CALLBACK_ID,
-    API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_ID_RANDOM_LEN, API_TOKEN_NAME_ACTION_ID,
-    API_TOKEN_NAME_BLOCK_ID, API_TOKEN_RANDOM_LEN, CREATE_API_TOKEN_MODAL_CALLBACK_ID,
-    MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS, MODAL_CALLBACK_ID, NONCE_LEN,
-    OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID, REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN,
-    TOKEN_PURPOSE_SLACK_BOT, TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
+    API_TOKEN_CREATED_MODAL_CALLBACK_ID, API_TOKEN_EXPIRY_30D, API_TOKEN_EXPIRY_365D,
+    API_TOKEN_EXPIRY_90D, API_TOKEN_EXPIRY_ACTION_ID, API_TOKEN_EXPIRY_BLOCK_ID,
+    API_TOKEN_ID_RANDOM_LEN, API_TOKEN_MODES_ACTION_ID, API_TOKEN_MODES_ALL,
+    API_TOKEN_MODES_BLOCK_ID, API_TOKEN_NAME_ACTION_ID, API_TOKEN_NAME_BLOCK_ID,
+    API_TOKEN_RANDOM_LEN, API_TOKEN_TARGETS_ACTION_ID, API_TOKEN_TARGETS_BLOCK_ID,
+    CREATE_API_TOKEN_MODAL_CALLBACK_ID, MAX_MODAL_INPUT_CHARS, MAX_SECRET_CHARS, MAX_UI_API_TOKENS,
+    MODAL_CALLBACK_ID, NONCE_LEN, OAUTH_STATE_TTL_SECS, PREFERENCES_MODAL_CALLBACK_ID,
+    REQUIRED_BOT_SCOPES, SECRET_ID_RANDOM_LEN, TOKEN_PURPOSE_SLACK_BOT,
+    TOKEN_PURPOSE_SLACK_CONFIG_REFRESH, UPGRADE_TOKEN_TTL_SECS,
 };
 use serde_json::{json, Value};
 use worker::{Context, D1Database, Env, Method, Request, Response, Result};
@@ -77,6 +83,54 @@ const API_TOKEN_LAST_USED_MIN_INTERVAL_SECS: i64 = 300;
 const UPGRADE_SESSION_COOKIE_HTTP: &str = "sm_upgrade_session";
 const UPGRADE_SESSION_COOKIE_HTTPS: &str = "__Host-sm_upgrade_session";
 const OAUTH_STATE_COOKIE: &str = "sm_oauth_state";
+const PUBLIC_RATE_LIMITER_BINDING: &str = "PUBLIC_RATE_LIMITER";
+const API_RATE_LIMITER_BINDING: &str = "API_RATE_LIMITER";
+
+fn client_ip_key(req: &Request) -> String {
+    req.headers()
+        .get("cf-connecting-ip")
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+async fn enforce_rate_limit(env: &Env, binding: &str, key: String) -> bool {
+    let Ok(limiter) = env.rate_limiter(binding) else {
+        return true;
+    };
+    match limiter.limit(key).await {
+        Ok(outcome) => outcome.success,
+        Err(err) => {
+            log_warn(
+                "rate_limiter_error",
+                json!({ "binding": binding, "error": err.to_string() }),
+            );
+            true
+        }
+    }
+}
+
+fn rate_limited_json() -> Result<Response> {
+    let mut resp = no_store_json_status(
+        429,
+        &json!({
+            "ok": false,
+            "error": "rate_limited",
+            "message": "Too many requests. Please wait a moment and try again.",
+        }),
+    )?;
+    let _ = resp.headers_mut().set("Retry-After", "60");
+    Ok(resp)
+}
+
+fn rate_limited_text() -> Result<Response> {
+    let mut resp = Response::error("Too Many Requests", 429)?;
+    let _ = resp.headers_mut().set("Retry-After", "60");
+    let _ = resp.headers_mut().set("Cache-Control", "no-store");
+    Ok(resp)
+}
 
 fn upgrade_session_cookie_name(secure: bool) -> &'static str {
     if secure {
@@ -683,7 +737,7 @@ pub async fn handle_fetch(mut req: Request, env: Env, ctx: Context) -> Result<Re
         (Method::Get, "/s") => handle_web_reveal_page().await,
         (Method::Get, p) if p.starts_with("/api/s/status/") => {
             let id_hash = &p["/api/s/status/".len()..];
-            handle_web_secret_status(&env, id_hash).await
+            handle_web_secret_status(&req, &env, id_hash).await
         }
         (Method::Post, "/api/s/reveal") => handle_web_secret_reveal(&mut req, &env, &ctx).await,
         (Method::Post, "/slash") => handle_slash(&mut req, &env, &ctx).await,
@@ -739,6 +793,17 @@ async fn handle_home(req: &Request, env: &Env) -> Result<Response> {
         None => false,
     };
     let live_check = admin_session && query_param(req, "check").as_deref() == Some("1");
+    if live_check
+        && !enforce_rate_limit(
+            env,
+            PUBLIC_RATE_LIMITER_BINDING,
+            format!("home_check:{}", client_ip_key(req)),
+        )
+        .await
+    {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "home_check" }));
+        return rate_limited_text();
+    }
 
     let mut live_auth_ok = None;
     let mut custom_icon_set = None;
@@ -907,6 +972,20 @@ async fn handle_health(env: &Env) -> Result<Response> {
 }
 
 async fn handle_upgrade_session(req: &mut Request, env: &Env) -> Result<Response> {
+    if !enforce_rate_limit(
+        env,
+        PUBLIC_RATE_LIMITER_BINDING,
+        format!("upgrade_session:{}", client_ip_key(req)),
+    )
+    .await
+    {
+        log_warn(
+            "rate_limit_exceeded",
+            json!({ "bucket": "upgrade_session" }),
+        );
+        return rate_limited_json();
+    }
+
     let origin = request_origin(req);
     let secure = origin.starts_with("https://");
     let now = now_unix_secs();
@@ -1198,6 +1277,17 @@ fn start_oauth_redirect(
 }
 
 async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Response> {
+    if !enforce_rate_limit(
+        env,
+        PUBLIC_RATE_LIMITER_BINDING,
+        format!("upgrade_sync:{}", client_ip_key(req)),
+    )
+    .await
+    {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "upgrade_sync" }));
+        return rate_limited_text();
+    }
+
     let req_origin = request_origin(req);
     let public_url_origin = effective_origin(req, env);
     let secure = req_origin.starts_with("https://");
@@ -1443,6 +1533,17 @@ async fn handle_upgrade_sync_manifest(req: &mut Request, env: &Env) -> Result<Re
 }
 
 async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> {
+    if !enforce_rate_limit(
+        env,
+        PUBLIC_RATE_LIMITER_BINDING,
+        format!("oauth_install:{}", client_ip_key(req)),
+    )
+    .await
+    {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "oauth_install" }));
+        return rate_limited_text();
+    }
+
     let req_origin = request_origin(req);
     let public_url_origin = effective_origin(req, env);
     let secure = req_origin.starts_with("https://");
@@ -1509,6 +1610,17 @@ async fn handle_oauth_install(req: &mut Request, env: &Env) -> Result<Response> 
 }
 
 async fn handle_oauth_callback(req: &Request, env: &Env, ctx: &Context) -> Result<Response> {
+    if !enforce_rate_limit(
+        env,
+        PUBLIC_RATE_LIMITER_BINDING,
+        format!("oauth_callback:{}", client_ip_key(req)),
+    )
+    .await
+    {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "oauth_callback" }));
+        return rate_limited_text();
+    }
+
     let req_origin = request_origin(req);
     let public_url_origin = effective_origin(req, env);
     let secure = req_origin.starts_with("https://");
@@ -1837,7 +1949,7 @@ async fn refresh_app_home(
         }
     };
     let api_tokens_list = if opts.is_admin {
-        match list_active_api_tokens(db, MAX_UI_API_TOKENS).await {
+        match list_active_api_tokens(db, MAX_UI_API_TOKENS, now).await {
             Ok(tokens) => tokens,
             Err(err) => {
                 log_warn(
@@ -2560,6 +2672,51 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         )]));
                     }
                 };
+                let expires_at = match view
+                    .get_selected_option_value(
+                        API_TOKEN_EXPIRY_BLOCK_ID,
+                        API_TOKEN_EXPIRY_ACTION_ID,
+                    )
+                    .as_deref()
+                {
+                    Some(API_TOKEN_EXPIRY_30D) => parse_api_token_expiry_days(30, now).ok(),
+                    Some(API_TOKEN_EXPIRY_90D) => parse_api_token_expiry_days(90, now).ok(),
+                    Some(API_TOKEN_EXPIRY_365D) => parse_api_token_expiry_days(365, now).ok(),
+                    _ => None,
+                };
+                let raw_modes = view
+                    .get_selected_option_value(API_TOKEN_MODES_BLOCK_ID, API_TOKEN_MODES_ACTION_ID);
+                let allowed_modes = match raw_modes.as_deref() {
+                    None | Some(API_TOKEN_MODES_ALL) => None,
+                    Some(m) => match normalize_allowed_modes(Some(m)) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            let msg = err.to_string();
+                            return Response::from_json(&build_modal_validation_errors(&[(
+                                API_TOKEN_MODES_BLOCK_ID,
+                                &msg,
+                            )]));
+                        }
+                    },
+                };
+                let raw_targets =
+                    view.get_text_value(API_TOKEN_TARGETS_BLOCK_ID, API_TOKEN_TARGETS_ACTION_ID);
+                let allowed_targets = match normalize_allowed_targets(raw_targets.as_deref()) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        return Response::from_json(&build_modal_validation_errors(&[(
+                            API_TOKEN_TARGETS_BLOCK_ID,
+                            &msg,
+                        )]));
+                    }
+                };
+                if allowed_modes.as_deref() == Some("link") && allowed_targets.is_some() {
+                    return Response::from_json(&build_modal_validation_errors(&[(
+                        API_TOKEN_TARGETS_BLOCK_ID,
+                        "Allowed Slack targets cannot be combined with 'External one-time web links only'.",
+                    )]));
+                }
                 let Some(db) = db_opt else {
                     log_error("api_token_create_db_binding_missing", json!({}));
                     return Response::from_json(&build_modal_validation_errors(&[(
@@ -2584,12 +2741,17 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
 
                 if let Err(err) = insert_api_token(
                     &db,
-                    &token_id,
-                    &name,
-                    &token_hash,
-                    &token_prefix,
-                    now,
-                    Some(&user.id),
+                    NewApiTokenRow {
+                        token_id: &token_id,
+                        name: &name,
+                        token_hash: &token_hash,
+                        token_prefix: &token_prefix,
+                        created_at: now,
+                        created_by_user_id: Some(&user.id),
+                        expires_at,
+                        allowed_modes: allowed_modes.as_deref(),
+                        allowed_targets: allowed_targets.as_deref(),
+                    },
                 )
                 .await
                 {
@@ -2609,12 +2771,25 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                         "token_id": token_id,
                         "token_prefix": token_prefix,
                         "actor_user_id": user.id,
+                        "expires_at": expires_at,
+                        "has_mode_scope": allowed_modes.is_some(),
+                        "has_target_scope": allowed_targets.is_some(),
                     }),
                 );
 
                 let endpoint = api_secrets_endpoint(&origin);
-                let created_view =
-                    build_api_token_created_modal(&token_id, &name, &raw_token, &endpoint);
+                let scope_summary = format_api_token_scope_summary(
+                    allowed_modes.as_deref(),
+                    allowed_targets.as_deref(),
+                );
+                let created_view = build_api_token_created_modal(
+                    &token_id,
+                    &name,
+                    &raw_token,
+                    &endpoint,
+                    expires_at,
+                    scope_summary.as_deref(),
+                );
 
                 if let Some((bot_token, token_source, state)) = bot_ctx {
                     let doctor_flags =
@@ -3265,7 +3440,7 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     return Response::empty();
                 };
                 let tokens = match db_opt.as_ref() {
-                    Some(db) => match list_active_api_tokens(db, MAX_UI_API_TOKENS).await {
+                    Some(db) => match list_active_api_tokens(db, MAX_UI_API_TOKENS, now).await {
                         Ok(t) => t,
                         Err(err) => {
                             log_warn(
@@ -3447,7 +3622,8 @@ async fn handle_interactive(req: &mut Request, env: &Env, ctx: &Context) -> Resu
                     )
                     .await;
                     if let Some(view_id) = view_id_opt {
-                        let tokens = match list_active_api_tokens(&db, MAX_UI_API_TOKENS).await {
+                        let tokens = match list_active_api_tokens(&db, MAX_UI_API_TOKENS, now).await
+                        {
                             Ok(t) => t,
                             Err(err) => {
                                 log_warn(
@@ -3856,14 +4032,24 @@ async fn authenticate_api_request(
     ctx: &Context,
     now: i64,
 ) -> std::result::Result<ActiveApiToken, Result<Response>> {
+    let ip = client_ip_key(req);
     let auth_header = req.headers().get("authorization").ok().flatten();
     let Some(raw_token) = extract_bearer_token(auth_header.as_deref()) else {
+        if !enforce_rate_limit(env, PUBLIC_RATE_LIMITER_BINDING, format!("api_unauth:{ip}")).await {
+            log_warn("rate_limit_exceeded", json!({ "bucket": "api_unauth" }));
+            return Err(rate_limited_json());
+        }
         log_warn("api_missing_or_malformed_bearer", json!({}));
         return Err(json_status(
             401,
             &json!({ "ok": false, "error": "unauthorized" }),
         ));
     };
+
+    if !enforce_rate_limit(env, API_RATE_LIMITER_BINDING, format!("api_ip:{ip}")).await {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "api_ip" }));
+        return Err(rate_limited_json());
+    }
 
     let db = match env.d1("DB") {
         Ok(d) => d,
@@ -3880,7 +4066,7 @@ async fn authenticate_api_request(
     };
 
     let token_hash = hash_api_token(raw_token);
-    let token = match find_active_api_token(&db, &token_hash).await {
+    let token = match find_active_api_token(&db, &token_hash, now).await {
         Ok(Some(t)) => t,
         Ok(None) => {
             log_warn("api_invalid_or_revoked_token", json!({}));
@@ -3900,6 +4086,28 @@ async fn authenticate_api_request(
             ));
         }
     };
+
+    if token.expires_at.is_some_and(|exp| exp <= now) {
+        log_warn("api_expired_token", json!({ "token_id": token.token_id }));
+        return Err(json_status(
+            401,
+            &json!({ "ok": false, "error": "unauthorized" }),
+        ));
+    }
+
+    if !enforce_rate_limit(
+        env,
+        API_RATE_LIMITER_BINDING,
+        format!("api_tok:{}", token.token_id),
+    )
+    .await
+    {
+        log_warn(
+            "rate_limit_exceeded",
+            json!({ "bucket": "api_tok", "token_id": token.token_id }),
+        );
+        return Err(rate_limited_json());
+    }
 
     let should_touch = token
         .last_used_at
@@ -4031,6 +4239,25 @@ async fn handle_api_create_secret(req: &mut Request, env: &Env, ctx: &Context) -
             );
         }
     };
+
+    if !is_delivery_target_permitted(
+        &validated.target,
+        token.allowed_modes.as_deref(),
+        token.allowed_targets.as_deref(),
+    ) {
+        log_warn(
+            "api_target_not_allowed",
+            json!({ "token_id": token.token_id }),
+        );
+        return no_store_json_status(
+            403,
+            &json!({
+                "ok": false,
+                "error": "target_not_allowed",
+                "message": "This API token is not permitted to deliver secrets to the requested target or delivery mode.",
+            }),
+        );
+    }
 
     let db_opt = env.d1("DB").ok();
 
@@ -4339,7 +4566,17 @@ async fn handle_web_reveal_page() -> Result<Response> {
     web_reveal_html_page(render_web_reveal_page(&nonce, APP_VERSION), &nonce)
 }
 
-async fn handle_web_secret_status(env: &Env, id_hash: &str) -> Result<Response> {
+async fn handle_web_secret_status(req: &Request, env: &Env, id_hash: &str) -> Result<Response> {
+    if !enforce_rate_limit(
+        env,
+        PUBLIC_RATE_LIMITER_BINDING,
+        format!("web_status:{}", client_ip_key(req)),
+    )
+    .await
+    {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "web_status" }));
+        return rate_limited_json();
+    }
     if !is_valid_id_hash(id_hash) {
         return no_store_json_status(400, &json!({ "ok": false, "error": "invalid_id_hash" }));
     }
@@ -4379,6 +4616,17 @@ async fn handle_web_secret_status(env: &Env, id_hash: &str) -> Result<Response> 
 }
 
 async fn handle_web_secret_reveal(req: &mut Request, env: &Env, ctx: &Context) -> Result<Response> {
+    if !enforce_rate_limit(
+        env,
+        PUBLIC_RATE_LIMITER_BINDING,
+        format!("web_reveal:{}", client_ip_key(req)),
+    )
+    .await
+    {
+        log_warn("rate_limit_exceeded", json!({ "bucket": "web_reveal" }));
+        return rate_limited_json();
+    }
+
     let (_, encryption_key) = match load_base_secrets(env) {
         Ok(b) => b,
         Err(missing) => {

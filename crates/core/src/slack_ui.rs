@@ -64,8 +64,19 @@ pub const PREF_DELIVERY_BLOCK_ID: &str = "pref_delivery_block";
 pub const PREF_DELIVERY_ACTION_ID: &str = "pref_delivery_input";
 pub const API_TOKEN_NAME_BLOCK_ID: &str = "api_token_name_block";
 pub const API_TOKEN_NAME_ACTION_ID: &str = "api_token_name_input";
+pub const API_TOKEN_EXPIRY_BLOCK_ID: &str = "api_token_expiry_block";
+pub const API_TOKEN_EXPIRY_ACTION_ID: &str = "api_token_expiry_input";
+pub const API_TOKEN_MODES_BLOCK_ID: &str = "api_token_modes_block";
+pub const API_TOKEN_MODES_ACTION_ID: &str = "api_token_modes_input";
+pub const API_TOKEN_TARGETS_BLOCK_ID: &str = "api_token_targets_block";
+pub const API_TOKEN_TARGETS_ACTION_ID: &str = "api_token_targets_input";
 pub const API_TOKEN_VALUE_BLOCK_ID: &str = "api_token_value_block";
 pub const API_TOKEN_VALUE_ACTION_ID: &str = "api_token_value_input";
+pub const API_TOKEN_EXPIRY_NEVER: &str = "never";
+pub const API_TOKEN_EXPIRY_30D: &str = "30d";
+pub const API_TOKEN_EXPIRY_90D: &str = "90d";
+pub const API_TOKEN_EXPIRY_365D: &str = "365d";
+pub const API_TOKEN_MODES_ALL: &str = "all";
 pub const MAX_UI_API_TOKENS: usize = 20;
 
 pub const INLINE_MODE_MODAL: &str = "modal";
@@ -86,6 +97,8 @@ pub struct ActiveApiTokenSummary {
     pub token_prefix: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub scope_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -513,12 +526,20 @@ fn api_token_row_block(token: &ActiveApiTokenSummary, action_id: &str) -> Value 
         }
         None => "Never used".to_string(),
     };
+    let expiry_part = match token.expires_at {
+        Some(exp) => format!(" · Expires <!date^{exp}^{{date_short_pretty}}|timestamp {exp}>"),
+        None => String::new(),
+    };
+    let scope_part = match token.scope_summary.as_deref().filter(|s| !s.is_empty()) {
+        Some(scope) => format!("\nScope: {}", escape_slack_mrkdwn(scope)),
+        None => String::new(),
+    };
     json!({
         "type": "section",
         "text": {
             "type": "mrkdwn",
             "text": format!(
-                "*{name}* · `{prefix}...`\nCreated <!date^{}^{{date_short_pretty}}|timestamp {}> · {last_used}",
+                "*{name}* · `{prefix}...`\nCreated <!date^{}^{{date_short_pretty}}|timestamp {}> · {last_used}{expiry_part}{scope_part}",
                 token.created_at, token.created_at
             )
         },
@@ -570,6 +591,75 @@ fn api_token_name_input_block() -> Value {
     })
 }
 
+fn api_token_create_input_blocks() -> Vec<Value> {
+    vec![
+        api_token_name_input_block(),
+        json!({
+            "type": "input",
+            "block_id": API_TOKEN_EXPIRY_BLOCK_ID,
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "Token expiration"
+            },
+            "element": {
+                "type": "static_select",
+                "action_id": API_TOKEN_EXPIRY_ACTION_ID,
+                "initial_option": select_option("90 days", API_TOKEN_EXPIRY_90D),
+                "options": [
+                    select_option("30 days", API_TOKEN_EXPIRY_30D),
+                    select_option("90 days", API_TOKEN_EXPIRY_90D),
+                    select_option("1 year", API_TOKEN_EXPIRY_365D),
+                    select_option("Never expires", API_TOKEN_EXPIRY_NEVER)
+                ]
+            }
+        }),
+        json!({
+            "type": "input",
+            "block_id": API_TOKEN_MODES_BLOCK_ID,
+            "optional": false,
+            "label": {
+                "type": "plain_text",
+                "text": "Allowed delivery modes"
+            },
+            "element": {
+                "type": "static_select",
+                "action_id": API_TOKEN_MODES_ACTION_ID,
+                "initial_option": select_option("All delivery modes", API_TOKEN_MODES_ALL),
+                "options": [
+                    select_option("All delivery modes", API_TOKEN_MODES_ALL),
+                    select_option("External one-time web links only", "link"),
+                    select_option("Slack channels only", "channel"),
+                    select_option("Slack DMs only (user / email)", "user,email"),
+                    select_option("Slack only (channels & DMs)", "channel,user,email")
+                ]
+            }
+        }),
+        json!({
+            "type": "input",
+            "block_id": API_TOKEN_TARGETS_BLOCK_ID,
+            "optional": true,
+            "label": {
+                "type": "plain_text",
+                "text": "Allowed Slack targets"
+            },
+            "hint": {
+                "type": "plain_text",
+                "text": "Optional comma-separated channel IDs/names, user IDs, or emails. Leave blank for any target."
+            },
+            "element": {
+                "type": "plain_text_input",
+                "action_id": API_TOKEN_TARGETS_ACTION_ID,
+                "max_length": 500,
+                "placeholder": {
+                    "type": "plain_text",
+                    "text": "e.g. C0123ABCD, #ops-alerts"
+                }
+            }
+        }),
+    ]
+}
+
 /// Builds the stacked modal listing active REST API tokens with inline creation and revocation.
 pub fn build_api_tokens_modal(
     tokens: &[ActiveApiTokenSummary],
@@ -587,7 +677,7 @@ pub fn build_api_tokens_modal(
         }));
     }
 
-    blocks.push(api_token_name_input_block());
+    blocks.extend(api_token_create_input_blocks());
     blocks.push(json!({
         "type": "context",
         "elements": [{
@@ -643,6 +733,14 @@ pub fn build_api_tokens_modal(
 /// Builds a lightweight modal opened from App Home to create a new REST API token.
 pub fn build_create_api_token_modal(api_endpoint: &str) -> Value {
     let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let mut blocks = api_token_create_input_blocks();
+    blocks.push(json!({
+        "type": "context",
+        "elements": [{
+            "type": "mrkdwn",
+            "text": format!("Send secrets with `POST {escaped_endpoint}` using `Authorization: Bearer sm_...`. Only a SHA-256 hash is stored in D1.")
+        }]
+    }));
     json!({
         "type": "modal",
         "callback_id": CREATE_API_TOKEN_MODAL_CALLBACK_ID,
@@ -658,16 +756,7 @@ pub fn build_create_api_token_modal(api_endpoint: &str) -> Value {
             "type": "plain_text",
             "text": "Cancel"
         },
-        "blocks": [
-            api_token_name_input_block(),
-            {
-                "type": "context",
-                "elements": [{
-                    "type": "mrkdwn",
-                    "text": format!("Send secrets with `POST {escaped_endpoint}` using `Authorization: Bearer sm_...`. Only a SHA-256 hash is stored in D1.")
-                }]
-            }
-        ]
+        "blocks": blocks
     })
 }
 
@@ -677,10 +766,21 @@ pub fn build_api_token_created_modal(
     name: &str,
     raw_token: &str,
     api_endpoint: &str,
+    expires_at: Option<i64>,
+    scope_summary: Option<&str>,
 ) -> Value {
     let escaped_name = escape_slack_mrkdwn(name.trim());
     let escaped_id = escape_slack_mrkdwn(token_id.trim());
     let escaped_endpoint = escape_slack_mrkdwn(api_endpoint);
+    let mut meta_text = format!("Token ID: `{escaped_id}`");
+    if let Some(exp) = expires_at {
+        meta_text.push_str(&format!(
+            " · Expires <!date^{exp}^{{date_short_pretty}}|timestamp {exp}>"
+        ));
+    }
+    if let Some(scope) = scope_summary.filter(|s| !s.is_empty()) {
+        meta_text.push_str(&format!(" · {}", escape_slack_mrkdwn(scope)));
+    }
     let curl_example = format!(
         "curl -X POST {escaped_endpoint} \\\n  -H \"Authorization: Bearer $SECRETMESSAGE_TOKEN\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"secret\":\"...\",\"channel\":\"C0123ABCD\"}}'"
     );
@@ -723,7 +823,7 @@ pub fn build_api_token_created_modal(
                 "type": "context",
                 "elements": [{
                     "type": "mrkdwn",
-                    "text": format!("Token ID: `{escaped_id}`")
+                    "text": meta_text
                 }]
             },
             {
@@ -1828,6 +1928,8 @@ mod tests {
             token_prefix: "sm_abcdef12".to_string(),
             created_at: 1_798_000_000,
             last_used_at: Some(1_798_100_000),
+            expires_at: Some(1_805_000_000),
+            scope_summary: Some("Modes: channel · Targets: C0123ABCD".to_string()),
         }];
         let mut doctor = AppHomeDoctorSummary {
             scopes_granted: 5,
@@ -1913,6 +2015,8 @@ mod tests {
             token_prefix: "sm_12345678".to_string(),
             created_at: 1_798_000_000,
             last_used_at: None,
+            expires_at: Some(1_805_000_000),
+            scope_summary: Some("Modes: channel · Targets: <!here>".to_string()),
         }];
 
         let list_modal = build_api_tokens_modal(&tokens, endpoint, false, Some("Updated"));
@@ -1927,8 +2031,13 @@ mod tests {
         );
         assert!(list_modal.get("submit").is_some());
         let list_json = serde_json::to_string(&list_modal).unwrap();
+        assert!(list_json.contains(API_TOKEN_EXPIRY_BLOCK_ID));
+        assert!(list_json.contains(API_TOKEN_MODES_BLOCK_ID));
+        assert!(list_json.contains(API_TOKEN_TARGETS_BLOCK_ID));
         assert!(list_json.contains(ACTION_MODAL_REVOKE_API_TOKEN));
         assert!(list_json.contains("Never used"));
+        assert!(list_json.contains("Expires <!date^1805000000^"));
+        assert!(list_json.contains("Scope: Modes: channel · Targets: &lt;!here&gt;"));
         assert!(list_json.contains("Restricted to Slack workspace admins/owners."));
         assert!(list_json.contains("&lt;!here&gt;"));
         assert!(list_json.contains("∗key∗"));
@@ -1953,12 +2062,26 @@ mod tests {
             create_modal["blocks"][0]["block_id"],
             API_TOKEN_NAME_BLOCK_ID
         );
+        assert_eq!(
+            create_modal["blocks"][1]["block_id"],
+            API_TOKEN_EXPIRY_BLOCK_ID
+        );
+        assert_eq!(
+            create_modal["blocks"][2]["block_id"],
+            API_TOKEN_MODES_BLOCK_ID
+        );
+        assert_eq!(
+            create_modal["blocks"][3]["block_id"],
+            API_TOKEN_TARGETS_BLOCK_ID
+        );
 
         let created_modal = build_api_token_created_modal(
             "tok_fedcba9876543210",
             "Ops <!here> *key*",
             "sm_raw_example_value",
             endpoint,
+            Some(1_805_000_000),
+            Some("Modes: channel · Targets: #ops-alerts"),
         );
         assert_eq!(
             created_modal["callback_id"],
