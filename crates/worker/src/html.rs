@@ -18,6 +18,7 @@ pub struct HomePageModel<'a> {
     pub admin_restricted: bool,
     pub oauth_configured: bool,
     pub manifest_sync_configured: bool,
+    pub admin_session: bool,
     pub live_checked: bool,
     pub live_auth_ok: Option<bool>,
     pub latest_release: Option<&'a str>,
@@ -40,6 +41,7 @@ pub struct UpgradePageModel<'a> {
     pub oauth_configured: bool,
     pub manifest_sync_configured: bool,
     pub admin_session: bool,
+    pub csrf_token: Option<&'a str>,
     pub synced_ok: bool,
     pub err_code: Option<&'a str>,
 }
@@ -93,7 +95,7 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
         || model.live_auth_ok == Some(false);
     let badge = if !setup_ok {
         r#"<span class="badge warn">Setup needed</span>"#
-    } else if attention {
+    } else if model.admin_session && attention {
         r#"<span class="badge warn">Attention needed</span>"#
     } else {
         r#"<span class="badge ok">Ready</span>"#
@@ -107,6 +109,60 @@ pub fn render_home_page(model: &HomePageModel<'_>) -> String {
     } else {
         r#"<li class="warn"><strong>D1 Database (DB):</strong> Unavailable — run D1 migrations</li>"#
     };
+
+    if !model.admin_session {
+        let config_line = if model.status.configured {
+            r#"<li class="ok"><strong>Configuration:</strong> Configured</li>"#
+        } else {
+            r#"<li class="warn"><strong>Configuration:</strong> Setup needed</li>"#
+        };
+        let events_line = if model.events_verified {
+            r#"<li class="ok"><strong>App Home &amp; <code>/events</code>:</strong> Verified</li>"#
+        } else {
+            r#"<li class="warn"><strong>App Home &amp; <code>/events</code>:</strong> Not yet verified</li>"#
+        };
+        return format!(
+            r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="alternate icon" type="image/png" href="/logo.png">
+  <title>Secret Message</title>
+  <style>{STYLES}</style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <div class="brand">
+        <img src="/logo.svg" alt="Secret Message logo" width="44" height="44">
+        <h1>Secret Message {badge}</h1>
+      </div>
+      <p class="muted">Self-hosted one-time secret messages for Slack · Cloudflare Workers (Rust + D1) · v{esc_ver}</p>
+      <p>Use <code>{esc_cmd}</code> in Slack to open the secret composer (or customize personal defaults via <strong>⚙️ Settings</strong> or the App Home tab).</p>
+      <p style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;">
+        <a class="btn-secondary" href="/setup">Setup Guide</a>
+        <a class="btn-secondary" href="/upgrade">App Upgrade Status</a>
+        <a href="/health">Health JSON</a>
+      </p>
+      <p class="muted" style="font-size:0.85rem;margin-bottom:0;">Origin: <code>{esc_base}</code></p>
+    </div>
+
+    <div class="card">
+      <h2>Readiness</h2>
+      <ul>
+        {d1_line}
+        {config_line}
+        {events_line}
+      </ul>
+      <p class="muted" style="font-size:0.88rem;margin:0.85rem 0 0;">Live checks, workspace hardening details, and 1-tap diagnostics are restricted to workspace admins via Slack <strong>App Home → 🩺 Run Doctor</strong> (or an admin link from <code>{esc_cmd}</code>).</p>
+    </div>
+  </main>
+</body>
+</html>"#
+        );
+    }
 
     let mut secret_items = String::new();
     for name in [
@@ -598,11 +654,22 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
     let esc_yaml = escape_html(&manifest_yaml);
     let esc_nonce = escape_html(script_nonce);
     let esc_ver = escape_html(model.version);
-    let esc_manifest_url = escape_html(&slack_app_manifest_url(model.team_id, model.app_id));
-    let esc_oauth_url = escape_html(&slack_app_oauth_url(model.team_id, model.app_id));
+    let esc_manifest_url = if model.admin_session {
+        escape_html(&slack_app_manifest_url(model.team_id, model.app_id))
+    } else {
+        "https://api.slack.com/apps".to_string()
+    };
+    let esc_oauth_url = if model.admin_session {
+        escape_html(&slack_app_oauth_url(model.team_id, model.app_id))
+    } else {
+        "https://api.slack.com/apps".to_string()
+    };
     let esc_origin = escape_html(origin);
+    let esc_csrf = escape_html(model.csrf_token.unwrap_or_default());
 
-    let overall_badge = if model.token_disconnected {
+    let overall_badge = if !model.admin_session {
+        r#"<span class="badge warn">Sign in from Slack</span>"#
+    } else if model.token_disconnected {
         r#"<span class="badge warn">Token disconnected</span>"#
     } else if model.evaluation.needs_upgrade() {
         r#"<span class="badge warn">Update needed</span>"#
@@ -685,6 +752,29 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
         )
     };
 
+    let status_details_html = if model.admin_session {
+        format!(
+            r#"<ul>
+        {token_line}
+        {home_line}
+        {events_line}
+      </ul>
+      <p style="margin:0.75rem 0 0.25rem;"><strong>Required Bot Scopes</strong></p>
+      <ul>{scope_items}</ul>
+      {affected_html}
+      <div class="actions" style="margin-top:0.85rem;">
+        <a class="btn-secondary" href="/upgrade?refresh=1">Re-check Status</a>
+        <a href="/setup">Setup Guide</a> · <a href="/">Status</a>
+      </div>"#
+        )
+    } else {
+        r#"<p>Open <strong>Update App</strong> inside Slack (<code>/secret</code> or App Home) as a workspace admin to view live scope diagnostics, workspace deep links, and 1-tap update controls.</p>
+      <div class="actions" style="margin-top:0.85rem;">
+        <a href="/setup">Setup Guide</a> · <a href="/">Status</a>
+      </div>"#
+            .to_string()
+    };
+
     let step1_card = if model.admin_session
         && model.manifest_sync_configured
         && model.app_id.is_some()
@@ -700,22 +790,13 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
       <h2>1. Sync App Manifest</h2>
       <p>Push the latest permissions, App Home settings, <code>/events</code>, and OAuth redirect URL straight to Slack from your phone.</p>
       <form method="POST" action="/upgrade/sync-manifest" style="display:flex;flex-wrap:wrap;gap:0.6rem;margin:0.75rem 0;">
+        <input type="hidden" name="csrf_token" value="{esc_csrf}">
         {buttons}
-      </form>
-      <details>
-        <summary>Manual copy-paste fallback</summary>
-        <div class="actions" style="margin:0.75rem 0;">
-          <button id="copy-manifest-btn" class="btn-secondary" type="button">Copy Latest Manifest YAML</button>
-          <a class="btn-secondary" href="{esc_manifest_url}" target="_blank" rel="noopener noreferrer">Open App Manifest in Slack</a>
-          <span id="copy-manifest-status" class="muted" style="font-size:0.85rem;"></span>
-        </div>
-        <pre><code id="manifest-yaml">{esc_yaml}</code></pre>
-      </details>
-    </div>"#
+      </form>"#
         )
     } else {
-        let sync_hint = if model.manifest_sync_configured && !model.admin_session {
-            r#"<p class="muted" style="font-size:0.88rem;">Tip: open this page via the <strong>Update App</strong> button inside Slack (<code>/secret</code>) to unlock 1-tap Manifest Auto-Sync.</p>"#
+        let sync_hint = if !model.admin_session {
+            r#"<p class="muted" style="font-size:0.88rem;">You can copy the latest manifest YAML below for manual updates, or open this page via <strong>Update App</strong> inside Slack to unlock admin diagnostics and 1-tap controls.</p>"#
         } else if !model.manifest_sync_configured {
             r#"<p class="muted" style="font-size:0.88rem;">Manifest Auto-Sync is optional. Copy the YAML below and paste it once in Slack, then tap Save Changes.</p>"#
         } else {
@@ -742,14 +823,39 @@ pub fn render_upgrade_page(model: &UpgradePageModel<'_>, script_nonce: &str) -> 
     </div>"#
         )
     };
+    let step1_card = if model.admin_session
+        && model.manifest_sync_configured
+        && model.app_id.is_some()
+    {
+        format!(
+            r#"{step1_card}
+      <details>
+        <summary>Manual copy-paste fallback</summary>
+        <div class="actions" style="margin:0.75rem 0;">
+          <button id="copy-manifest-btn" class="btn-secondary" type="button">Copy Latest Manifest YAML</button>
+          <a class="btn-secondary" href="{esc_manifest_url}" target="_blank" rel="noopener noreferrer">Open App Manifest in Slack</a>
+          <span id="copy-manifest-status" class="muted" style="font-size:0.85rem;"></span>
+        </div>
+        <pre><code id="manifest-yaml">{esc_yaml}</code></pre>
+      </details>
+    </div>"#
+        )
+    } else {
+        step1_card
+    };
 
     let step2_card = if model.admin_session && model.oauth_configured {
-        r#"<div class="card">
+        format!(
+            r#"<div class="card">
       <h2>2. Reinstall to Workspace</h2>
       <p>Approve the updated permissions directly in Slack. Your refreshed bot token is automatically encrypted (AES-256-GCM) and saved in D1 — no CLI or laptop required.</p>
       <p class="muted" style="font-size:0.88rem;">Complete Step 1 first if you haven't synced the latest manifest yet (Slack requires the <code>/oauth/callback</code> redirect URL to be saved before reinstalling).</p>
-      <p style="margin-top:0.85rem;"><a class="btn" href="/oauth/install">Reinstall to Slack</a></p>
-    </div>"#.to_string()
+      <form method="POST" action="/oauth/install" style="margin-top:0.85rem;">
+        <input type="hidden" name="csrf_token" value="{esc_csrf}">
+        <button class="btn" type="submit">Reinstall to Slack</button>
+      </form>
+    </div>"#
+        )
     } else if model.oauth_configured {
         r#"<div class="card">
       <h2>2. Reinstall to Workspace</h2>
@@ -808,25 +914,33 @@ npx wrangler secret put SLACK_CONFIG_REFRESH_TOKEN</code></pre>
         <h1>App Upgrade {overall_badge}</h1>
       </div>
       <p class="muted">Self-hosted Secret Message v{esc_ver} · Mobile permission &amp; reinstall helper</p>
-      <ul>
-        {token_line}
-        {home_line}
-        {events_line}
-      </ul>
-      <p style="margin:0.75rem 0 0.25rem;"><strong>Required Bot Scopes</strong></p>
-      <ul>{scope_items}</ul>
-      {affected_html}
-      <div class="actions" style="margin-top:0.85rem;">
-        <a class="btn-secondary" href="/upgrade?refresh=1">Re-check Status</a>
-        <a href="/setup">Setup Guide</a> · <a href="/">Status</a>
-      </div>
+      {status_details_html}
     </div>
 
     {step1_card}
     {step2_card}
   </main>
   <script nonce="{esc_nonce}">
-  (() => {{
+  (async () => {{
+    const hashToken = window.location.hash.replace(/^#/, "").trim();
+    if (hashToken) {{
+      try {{ history.replaceState(null, "", window.location.pathname + window.location.search); }} catch (_e) {{}}
+      try {{
+        const resp = await fetch("/upgrade/session", {{
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ token: hashToken }}),
+        }});
+        if (resp.ok) {{
+          window.location.replace("/upgrade");
+          return;
+        }}
+      }} catch (_e) {{}}
+      window.location.replace("/upgrade?err=invalid_link");
+      return;
+    }}
     const btn = document.getElementById("copy-manifest-btn");
     const yamlEl = document.getElementById("manifest-yaml");
     const statusEl = document.getElementById("copy-manifest-status");

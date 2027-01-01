@@ -64,11 +64,13 @@ pub use slack_ui::{
 pub use slack_verify::{verify_slack_signature, VerifyError, MAX_TIMESTAMP_DRIFT_SECS};
 pub use upgrade::{
     build_oauth_authorize_url, check_admin_allowlist, classify_slack_bot_icon_url,
-    encode_form_pairs, evaluate_upgrade, extract_cookie, has_dm_alert_scopes, is_admin_user,
-    is_newer_version, is_same_origin_post, is_valid_slack_app_id, is_valid_slack_team_id,
-    missing_required_scopes, normalize_scopes_csv, parse_form_param, parse_scopes_csv,
-    parse_semver, parse_slack_user_is_workspace_admin, sign_oauth_state, sign_upgrade_token,
-    slack_app_general_url, slack_app_manifest_url, slack_app_oauth_url, slack_app_redirect_url,
-    verify_oauth_state, verify_upgrade_token, OAuthStateClaims, UpgradeEvaluation,
-    UpgradeTokenClaims, OAUTH_STATE_TTL_SECS, REQUIRED_BOT_SCOPES, UPGRADE_TOKEN_TTL_SECS,
+    derive_upgrade_csrf_token, encode_form_pairs, evaluate_upgrade, extract_cookie,
+    has_dm_alert_scopes, is_admin_user, is_newer_version, is_same_origin_post,
+    is_valid_slack_app_id, is_valid_slack_team_id, missing_required_scopes, normalize_scopes_csv,
+    parse_form_param, parse_scopes_csv, parse_semver, parse_slack_user_is_workspace_admin,
+    sign_oauth_state, sign_upgrade_handoff_token, sign_upgrade_token, slack_app_general_url,
+    slack_app_manifest_url, slack_app_oauth_url, slack_app_redirect_url, verify_oauth_state,
+    verify_upgrade_csrf_token, verify_upgrade_handoff_token, verify_upgrade_token,
+    OAuthStateClaims, UpgradeEvaluation, UpgradeTokenClaims, OAUTH_STATE_TTL_SECS,
+    REQUIRED_BOT_SCOPES, UPGRADE_HANDOFF_TTL_SECS, UPGRADE_TOKEN_TTL_SECS,
 };

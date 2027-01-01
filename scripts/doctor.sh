@@ -29,23 +29,13 @@ else
   console.log(`VERSION=${d.version || "unknown"}`);
   console.log(`D1=${d.d1 || "unknown"}`);
   console.log(`CONFIGURED=${d.configured === true ? "true" : "false"}`);
-  console.log(`MISSING=${Array.isArray(d.missing_secrets) ? d.missing_secrets.join(",") : ""}`);
   console.log(`UPGRADE_NEEDED=${d.upgrade_needed === true ? "true" : "false"}`);
-  console.log(`MISSING_SCOPES=${Array.isArray(d.missing_scopes) ? d.missing_scopes.join(",") : ""}`);
-  console.log(`OAUTH_CONFIGURED=${d.oauth_configured === true ? "true" : "false"}`);
-  console.log(`MANIFEST_SYNC=${d.manifest_sync_configured === true ? "true" : "false"}`);
-  console.log(`TOKEN_SOURCE=${d.token_source || "unknown"}`);
   console.log(`EVENTS_VERIFIED=${d.events_verified === true ? "true" : "false"}`);
   ' 2>/dev/null || true)"
   VERSION="$(printf '%s\n' "${eval_out}" | sed -n 's/^VERSION=//p')"
   D1_STATUS="$(printf '%s\n' "${eval_out}" | sed -n 's/^D1=//p')"
   CONFIGURED="$(printf '%s\n' "${eval_out}" | sed -n 's/^CONFIGURED=//p')"
-  MISSING="$(printf '%s\n' "${eval_out}" | sed -n 's/^MISSING=//p')"
   UPGRADE_NEEDED="$(printf '%s\n' "${eval_out}" | sed -n 's/^UPGRADE_NEEDED=//p')"
-  MISSING_SCOPES="$(printf '%s\n' "${eval_out}" | sed -n 's/^MISSING_SCOPES=//p')"
-  OAUTH_CONFIGURED="$(printf '%s\n' "${eval_out}" | sed -n 's/^OAUTH_CONFIGURED=//p')"
-  MANIFEST_SYNC="$(printf '%s\n' "${eval_out}" | sed -n 's/^MANIFEST_SYNC=//p')"
-  TOKEN_SOURCE="$(printf '%s\n' "${eval_out}" | sed -n 's/^TOKEN_SOURCE=//p')"
   EVENTS_VERIFIED="$(printf '%s\n' "${eval_out}" | sed -n 's/^EVENTS_VERIFIED=//p')"
 
   if [ "${D1_STATUS}" != "ok" ]; then
@@ -53,15 +43,15 @@ else
     FAILURES=$((FAILURES + 1))
   fi
   if [ "${CONFIGURED}" != "true" ]; then
-    echo "    FAIL: Missing required secrets: ${MISSING}" >&2
+    echo "    FAIL: Worker is missing required secrets." >&2
     echo "          Visit ${WORKER_URL}/setup for guided Slack setup." >&2
     FAILURES=$((FAILURES + 1))
   else
-    echo "    OK: D1 healthy and all 3 required secrets are configured (token_source=${TOKEN_SOURCE}, oauth=${OAUTH_CONFIGURED}, manifest_sync=${MANIFEST_SYNC})."
+    echo "    OK: D1 healthy and required secrets are configured."
   fi
   if [ "${UPGRADE_NEEDED}" = "true" ]; then
-    echo "    WARN: Slack app upgrade needed (missing_scopes=${MISSING_SCOPES:-none})."
-    echo "          Visit ${WORKER_URL}/upgrade (or tap Update App inside /secret)."
+    echo "    WARN: Slack app upgrade needed."
+    echo "          Open /secret in Slack and tap Update App (or visit ${WORKER_URL}/upgrade)."
   fi
   if [ "${CONFIGURED}" = "true" ] && [ "${EVENTS_VERIFIED}" != "true" ]; then
     echo "    WARN: Slack Event Subscriptions (/events) are not verified yet — App Home won't load until verified."

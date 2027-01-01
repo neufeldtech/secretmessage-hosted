@@ -456,7 +456,7 @@ pub async fn update_app_telemetry(
     now_unix: i64,
 ) -> Result<()> {
     db.prepare(
-        "INSERT INTO app_state (id, app_id, team_id, granted_scopes, home_tab_enabled, events_verified_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET app_id = COALESCE(excluded.app_id, app_state.app_id), team_id = COALESCE(excluded.team_id, app_state.team_id), granted_scopes = COALESCE(excluded.granted_scopes, app_state.granted_scopes), home_tab_enabled = COALESCE(excluded.home_tab_enabled, app_state.home_tab_enabled), events_verified_at = COALESCE(excluded.events_verified_at, app_state.events_verified_at), updated_at = excluded.updated_at",
+        "INSERT INTO app_state (id, app_id, team_id, granted_scopes, home_tab_enabled, events_verified_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET app_id = COALESCE(app_state.app_id, excluded.app_id), team_id = COALESCE(app_state.team_id, excluded.team_id), granted_scopes = COALESCE(excluded.granted_scopes, app_state.granted_scopes), home_tab_enabled = COALESCE(excluded.home_tab_enabled, app_state.home_tab_enabled), events_verified_at = COALESCE(excluded.events_verified_at, app_state.events_verified_at), updated_at = excluded.updated_at",
     )
     .bind(&[
         opt_str(app_id),
@@ -480,7 +480,7 @@ pub async fn save_oauth_bot_token(
     now_unix: i64,
 ) -> Result<()> {
     db.prepare(
-        "INSERT INTO app_state (id, app_id, team_id, bot_token_enc, granted_scopes, token_updated_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT(id) DO UPDATE SET app_id = COALESCE(excluded.app_id, app_state.app_id), team_id = excluded.team_id, bot_token_enc = excluded.bot_token_enc, granted_scopes = excluded.granted_scopes, token_updated_at = excluded.token_updated_at, updated_at = excluded.updated_at",
+        "INSERT INTO app_state (id, app_id, team_id, bot_token_enc, granted_scopes, token_updated_at, updated_at) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT(id) DO UPDATE SET app_id = COALESCE(app_state.app_id, excluded.app_id), team_id = COALESCE(app_state.team_id, excluded.team_id), bot_token_enc = excluded.bot_token_enc, granted_scopes = excluded.granted_scopes, token_updated_at = excluded.token_updated_at, updated_at = excluded.updated_at",
     )
     .bind(&[
         opt_str(app_id),

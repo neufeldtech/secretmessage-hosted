@@ -13,9 +13,12 @@ pub const REQUIRED_BOT_SCOPES: &[&str] = &[
     "users:read.email",
 ];
 pub const UPGRADE_TOKEN_TTL_SECS: i64 = 1_800;
+pub const UPGRADE_HANDOFF_TTL_SECS: i64 = 300;
 pub const OAUTH_STATE_TTL_SECS: i64 = 600;
 
 const UPGRADE_TOKEN_DOMAIN: &[u8] = b"secretmessage:v1:upgrade_token:";
+const UPGRADE_HANDOFF_DOMAIN: &[u8] = b"secretmessage:v1:upgrade_handoff:";
+const UPGRADE_CSRF_DOMAIN: &[u8] = b"secretmessage:v1:upgrade_csrf:";
 const OAUTH_STATE_DOMAIN: &[u8] = b"secretmessage:v1:oauth_state:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,9 +239,10 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Signs a short-lived admin session / link token for `/upgrade` and `/oauth/install`.
-pub fn sign_upgrade_token(
+fn sign_scoped_upgrade_token(
     pepper: &str,
+    domain: &[u8],
+    ttl_secs: i64,
     team_id: &str,
     user_id: &str,
     now_unix: i64,
@@ -246,15 +250,16 @@ pub fn sign_upgrade_token(
     if !is_valid_token_claim_id(team_id) || !is_valid_token_claim_id(user_id) {
         return None;
     }
-    let exp = now_unix.saturating_add(UPGRADE_TOKEN_TTL_SECS);
+    let exp = now_unix.saturating_add(ttl_secs);
     let payload = format!("{exp}.{team_id}.{user_id}");
-    let sig = hmac_hex(pepper, UPGRADE_TOKEN_DOMAIN, &payload)?;
+    let sig = hmac_hex(pepper, domain, &payload)?;
     Some(format!("{payload}.{sig}"))
 }
 
-/// Verifies a signed upgrade link/session token in constant time and enforces expiration.
-pub fn verify_upgrade_token(
+fn verify_scoped_upgrade_token(
     pepper: &str,
+    domain: &[u8],
+    max_ttl_secs: i64,
     token: &str,
     now_unix: i64,
 ) -> Option<UpgradeTokenClaims> {
@@ -270,11 +275,11 @@ pub fn verify_upgrade_token(
         return None;
     }
     let exp: i64 = exp_str.parse().ok()?;
-    if exp <= now_unix || exp > now_unix.saturating_add(UPGRADE_TOKEN_TTL_SECS + 60) {
+    if exp <= now_unix || exp > now_unix.saturating_add(max_ttl_secs + 60) {
         return None;
     }
     let payload = format!("{exp_str}.{team_id}.{user_id}");
-    if !verify_hmac_hex(pepper, UPGRADE_TOKEN_DOMAIN, &payload, sig_hex) {
+    if !verify_hmac_hex(pepper, domain, &payload, sig_hex) {
         return None;
     }
     Some(UpgradeTokenClaims {
@@ -282,6 +287,91 @@ pub fn verify_upgrade_token(
         team_id: team_id.to_string(),
         user_id: user_id.to_string(),
     })
+}
+
+/// Signs a short-lived admin session cookie token for `/upgrade` and `/oauth/install`.
+pub fn sign_upgrade_token(
+    pepper: &str,
+    team_id: &str,
+    user_id: &str,
+    now_unix: i64,
+) -> Option<String> {
+    sign_scoped_upgrade_token(
+        pepper,
+        UPGRADE_TOKEN_DOMAIN,
+        UPGRADE_TOKEN_TTL_SECS,
+        team_id,
+        user_id,
+        now_unix,
+    )
+}
+
+/// Verifies a signed upgrade session token in constant time and enforces expiration.
+pub fn verify_upgrade_token(
+    pepper: &str,
+    token: &str,
+    now_unix: i64,
+) -> Option<UpgradeTokenClaims> {
+    verify_scoped_upgrade_token(
+        pepper,
+        UPGRADE_TOKEN_DOMAIN,
+        UPGRADE_TOKEN_TTL_SECS,
+        token,
+        now_unix,
+    )
+}
+
+/// Signs a short-lived fragment handoff token exchanged via `POST /upgrade/session`.
+pub fn sign_upgrade_handoff_token(
+    pepper: &str,
+    team_id: &str,
+    user_id: &str,
+    now_unix: i64,
+) -> Option<String> {
+    sign_scoped_upgrade_token(
+        pepper,
+        UPGRADE_HANDOFF_DOMAIN,
+        UPGRADE_HANDOFF_TTL_SECS,
+        team_id,
+        user_id,
+        now_unix,
+    )
+}
+
+/// Verifies a short-lived fragment handoff token in constant time and enforces expiration.
+pub fn verify_upgrade_handoff_token(
+    pepper: &str,
+    token: &str,
+    now_unix: i64,
+) -> Option<UpgradeTokenClaims> {
+    verify_scoped_upgrade_token(
+        pepper,
+        UPGRADE_HANDOFF_DOMAIN,
+        UPGRADE_HANDOFF_TTL_SECS,
+        token,
+        now_unix,
+    )
+}
+
+/// Derives a domain-separated CSRF token bound to an active admin session cookie value.
+pub fn derive_upgrade_csrf_token(pepper: &str, session_token: &str) -> Option<String> {
+    if session_token.trim().is_empty() {
+        return None;
+    }
+    hmac_hex(pepper, UPGRADE_CSRF_DOMAIN, session_token)
+}
+
+/// Verifies a session-bound CSRF token in constant time.
+pub fn verify_upgrade_csrf_token(pepper: &str, session_token: &str, csrf_token: &str) -> bool {
+    if session_token.trim().is_empty() {
+        return false;
+    }
+    verify_hmac_hex(
+        pepper,
+        UPGRADE_CSRF_DOMAIN,
+        session_token,
+        csrf_token.trim(),
+    )
 }
 
 /// Signs a short-lived CSRF `state` token for the single-workspace OAuth v2 flow.
@@ -653,6 +743,38 @@ mod tests {
         let tampered = tok.replace("U456", "U999");
         assert!(verify_upgrade_token(TEST_PEPPER, &tampered, now).is_none());
         assert!(sign_upgrade_token(TEST_PEPPER, "T.BAD", "U456", now).is_none());
+
+        let handoff = sign_upgrade_handoff_token(TEST_PEPPER, "T123", "U456", now).unwrap();
+        let h_claims = verify_upgrade_handoff_token(TEST_PEPPER, &handoff, now + 60).unwrap();
+        assert_eq!(h_claims.team_id, "T123");
+        assert_eq!(h_claims.user_id, "U456");
+        assert_eq!(h_claims.exp, now + UPGRADE_HANDOFF_TTL_SECS);
+        assert!(verify_upgrade_handoff_token(
+            TEST_PEPPER,
+            &handoff,
+            now + UPGRADE_HANDOFF_TTL_SECS
+        )
+        .is_none());
+        // Domain separation between handoff and session tokens.
+        assert!(verify_upgrade_token(TEST_PEPPER, &handoff, now + 10).is_none());
+        assert!(verify_upgrade_handoff_token(TEST_PEPPER, &tok, now + 10).is_none());
+
+        // Session-bound CSRF token.
+        let csrf = derive_upgrade_csrf_token(TEST_PEPPER, &tok).unwrap();
+        assert!(verify_upgrade_csrf_token(TEST_PEPPER, &tok, &csrf));
+        assert!(!verify_upgrade_csrf_token(TEST_PEPPER, &handoff, &csrf));
+        assert!(!verify_upgrade_csrf_token(
+            "wrong-pepper-value-123456",
+            &tok,
+            &csrf
+        ));
+        assert!(!verify_upgrade_csrf_token(
+            TEST_PEPPER,
+            &tok,
+            &format!("{csrf}0")
+        ));
+        assert!(!verify_upgrade_csrf_token(TEST_PEPPER, "", &csrf));
+        assert!(derive_upgrade_csrf_token(TEST_PEPPER, "   ").is_none());
     }
 
     #[test]
