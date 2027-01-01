@@ -148,11 +148,11 @@ pub fn encrypt_v1(
     let cipher =
         Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::EncryptionFailed)?;
     let aad = hash_secret_id(secret_id);
-    let nonce_ref = Nonce::from_slice(&nonce);
+    let nonce = Nonce::from(nonce);
 
     let sealed = cipher
         .encrypt(
-            nonce_ref,
+            &nonce,
             Payload {
                 msg: plaintext.as_bytes(),
                 aad: aad.as_bytes(),
@@ -189,10 +189,14 @@ pub fn decrypt_v1(stored: &str, secret_id: &str, pepper: &str) -> Result<String,
         Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::DecryptionFailed)?;
     let aad = hash_secret_id(secret_id);
     let (nonce_bytes, ct_bytes) = combined.split_at(NONCE_LEN);
+    let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
+        .try_into()
+        .map_err(|_| CryptoError::MalformedCiphertext)?;
+    let nonce = Nonce::from(nonce_arr);
 
     let plaintext_bytes = cipher
         .decrypt(
-            Nonce::from_slice(nonce_bytes),
+            &nonce,
             Payload {
                 msg: ct_bytes,
                 aad: aad.as_bytes(),
@@ -242,10 +246,11 @@ pub fn encrypt_token_v1(
     let key = derive_token_key_v1(purpose, pepper)?;
     let cipher =
         Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::EncryptionFailed)?;
+    let nonce_ref = Nonce::from(nonce);
 
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &nonce_ref,
             Payload {
                 msg: plaintext.as_bytes(),
                 aad: purpose.as_bytes(),
@@ -281,10 +286,14 @@ pub fn decrypt_token_v1(stored: &str, purpose: &str, pepper: &str) -> Result<Str
     let cipher =
         Aes256Gcm::new_from_slice(key.as_ref()).map_err(|_| CryptoError::DecryptionFailed)?;
     let (nonce_bytes, ct_bytes) = combined.split_at(NONCE_LEN);
+    let nonce_arr: [u8; NONCE_LEN] = nonce_bytes
+        .try_into()
+        .map_err(|_| CryptoError::MalformedCiphertext)?;
+    let nonce = Nonce::from(nonce_arr);
 
     let plaintext_bytes = cipher
         .decrypt(
-            Nonce::from_slice(nonce_bytes),
+            &nonce,
             Payload {
                 msg: ct_bytes,
                 aad: purpose.as_bytes(),
@@ -511,6 +520,46 @@ mod tests {
         assert_eq!(
             decrypt_token_v1(&bad_tag, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER).unwrap_err(),
             CryptoError::DecryptionFailed
+        );
+    }
+
+    #[test]
+    fn golden_v1_wire_format_compatibility() {
+        let id = sample_id();
+        assert_eq!(id, "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI");
+        assert_eq!(
+            hash_secret_id(&id),
+            "bb5458938d9beb77694dd8c7db0545198b78ce77856b012a047481ba609b2f1f"
+        );
+        assert_eq!(
+            hash_api_token("sm_example_token_value"),
+            "a8aa2c9a5e2ea2a669eef23d5a461267290b88691f45201991d73664c55304a2"
+        );
+
+        let expected_v1 = "v1:ERERERERERERERERqYTwc9mQo-pZYEgs7YhMUC9VuaSaTGGJstmUdMoT9rg";
+        assert_eq!(
+            encrypt_v1("golden-secret-v1", &id, TEST_PEPPER, [0x11; NONCE_LEN]).unwrap(),
+            expected_v1
+        );
+        assert_eq!(
+            decrypt_v1(expected_v1, &id, TEST_PEPPER).unwrap(),
+            "golden-secret-v1"
+        );
+
+        let expected_t1 = "t1:CQkJCQkJCQkJCQkJYJDlc526QscyDXSZsqkCKvmK4Ftc74QwlWZTyYoS9Jk6";
+        assert_eq!(
+            encrypt_token_v1(
+                "xoxb-golden-token",
+                TOKEN_PURPOSE_SLACK_BOT,
+                TEST_PEPPER,
+                [0x09; NONCE_LEN],
+            )
+            .unwrap(),
+            expected_t1
+        );
+        assert_eq!(
+            decrypt_token_v1(expected_t1, TOKEN_PURPOSE_SLACK_BOT, TEST_PEPPER).unwrap(),
+            "xoxb-golden-token"
         );
     }
 }

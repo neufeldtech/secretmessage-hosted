@@ -1,4 +1,4 @@
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use thiserror::Error;
 
@@ -148,6 +148,16 @@ mod tests {
             verify_slack_signature("", "100", "v0=abc", b"", 100).unwrap_err(),
             VerifyError::MissingSigningSecret
         );
+    }
+
+    #[test]
+    fn golden_slack_signature_vector() {
+        let secret = "8f742231b10e8888abcd99yyyzzz85a5";
+        let ts = "1700000000";
+        let body = b"command=%2Fsecret&text=hello";
+        let expected = "v0=c8e898d8edbe04df5a534208c7b43b8594b5bf5260453f5551530e7c3154a4f1";
+        assert_eq!(sign(secret, ts, body), expected);
+        assert!(verify_slack_signature(secret, ts, expected, body, 1_700_000_000).is_ok());
     }
 
     #[test]

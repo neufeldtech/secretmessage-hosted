@@ -1,5 +1,5 @@
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::Value;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -930,5 +930,24 @@ mod tests {
         assert!(!is_newer_version("0.3.1", "v0.3.1"));
         assert!(!is_newer_version("0.4.0", "v0.3.9"));
         assert!(!is_newer_version("0.3.0", "latest"));
+    }
+
+    #[test]
+    fn golden_upgrade_token_wire_compatibility() {
+        let expected_tok =
+            "1800001800.T123.U456.b6206e83a9721660cbd3388dd4f14f5924c36c861b25a71b66e01c2780564cb7";
+        let expected_csrf = "a26cdc6f57ead8da921d9d1ca3ba6fdb54c0c45ca884ee62391ca71a17a14bb6";
+        let expected_state = "1800000600.abababababababababababababababab.U456.ba32495ae37df4c87a66004898167b7cbffbb961785f36cf511ecc233ef60f02";
+
+        let tok = sign_upgrade_token(TEST_PEPPER, "T123", "U456", 1_800_000_000).unwrap();
+        assert_eq!(tok, expected_tok);
+        assert_eq!(
+            derive_upgrade_csrf_token(TEST_PEPPER, &tok).as_deref(),
+            Some(expected_csrf)
+        );
+        assert_eq!(
+            sign_oauth_state(TEST_PEPPER, [0xab; 16], "U456", 1_800_000_000).as_deref(),
+            Some(expected_state)
+        );
     }
 }
