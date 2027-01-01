@@ -91,8 +91,7 @@ See [FEATURES.md](FEATURES.md) for the complete current-state capability list.
 | --- | --- | --- | --- |
 | **Option 1: AI Agent (Recommended)** | ~2 min | No | Fastest hands-off setup (Claude Code, Codex, Cursor, Antigravity) |
 | **Option 2: Prebuilt WASM CLI** | ~2 min | No | Direct terminal deploy with verified SHA-256 + SLSA attestation |
-| **Option 3: 1-Click Deploy to Cloudflare** | ~5 min | No (Workers Builds) | Browser-first setup with auto-deploys on push |
-| **Option 4: Fork + GitHub Actions** | ~3 min | No (CI build) | Team forks with 1-click "Sync fork" auto-deploys |
+| **Option 3: Fork + GitHub Actions** | ~3 min | No (CI build) | Team forks with 1-click "Sync fork" auto-deploys |
 
 <details>
 <summary>Preview the guided <code>/setup</code> page</summary>
@@ -131,20 +130,7 @@ Then open the printed `<WORKER_URL>/setup` URL in your browser to:
 3. Open **Event Subscriptions** in your Slack App settings, click **Retry**, and **Save Changes**.
 4. Run `./scripts/doctor.sh <WORKER_URL>` to confirm everything is green.
 
-### Option 3: 1-Click Deploy to Cloudflare (~5 min)
-
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/neufeldtech/secretmessage-hosted)
-
-1. Click **Deploy to Cloudflare** — Cloudflare clones the repo to your GitHub account, compiles Rust via Workers Builds, auto-provisions D1, and deploys. *(Cold Rust builds take ~4–6 minutes on Workers Builds, well within the 3,000 free build minutes/month.)*
-2. Generate and set `APP_ENCRYPTION_KEY`:
-   ```bash
-   openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY
-   ```
-3. Visit `https://<your-worker>.workers.dev/setup` and click **Create Slack App from Manifest**. *(Optional: download the bot icon from `/logo.png?download=1` and upload it under **Basic Information → Display Information → App Icon & Preview** — Slack manifests cannot set an icon URL automatically.)*
-4. Install the app to your Slack workspace, set `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN`, then open **Event Subscriptions** in your Slack App settings, click **Retry**, and click **Save Changes**.
-5. Verify with `./scripts/doctor.sh https://<your-worker>.workers.dev` (or click **Run Doctor Check** on `/` or inside Slack **App Home**).
-
-### Option 4: Fork + Auto-Deploy via GitHub Actions (~3 min)
+### Option 3: Fork + Auto-Deploy via GitHub Actions (~3 min)
 
 1. Fork this repository on GitHub.
 2. Add repository secrets under **Settings → Secrets and variables → Actions**:
@@ -174,7 +160,6 @@ openssl rand -base64 32 | ./node_modules/.bin/wrangler secret put APP_ENCRYPTION
 ./scripts/reset-app-tokens.sh --all -c wrangler.local.acme.jsonc
 ```
 
-- **1-Click Deploy:** Rename `name` and `d1_databases[0].database_name` in the cloned `wrangler.jsonc` before deploying a second copy.
 - **Fork + GitHub Actions:** Set distinct `WORKER_NAME` and `D1_DATABASE_NAME` repository variables per fork.
 - **Shared rate-limit namespaces:** `ratelimits` `namespace_id` values (`1001` / `1002`) are account-scoped in Cloudflare, so IP-based buckets are shared across installs in the same account (harmless for most teams; change them per config if you want isolated buckets).
 
@@ -246,7 +231,6 @@ curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
 | --- | --- |
 | **Prebuilt WASM** | Run `./scripts/deploy-prebuilt.sh` (or `--version vX.Y.Z`) — verifies SHA-256 + GitHub Artifact Attestation (when `gh` is installed; `SKIP_ATTESTATION=1` to bypass) and syncs `migrations/` |
 | **GitHub Fork** | Click **Sync fork** on GitHub (auto-deploys if configured) |
-| **Deploy Button clone** | Run `./scripts/update-upstream.sh && git push` |
 
 Switching between prebuilt releases and custom source builds at any time keeps the same Worker, D1 database, secrets, and Slack app.
 

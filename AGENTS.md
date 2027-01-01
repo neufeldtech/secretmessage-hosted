@@ -144,7 +144,7 @@ Existing Worker secrets are untouched; only new D1 migrations are applied.
 1. Click **Sync fork** on GitHub (or `git fetch upstream && git merge upstream/main && git push`).
 2. If the fork configured `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` GitHub secrets (and optional `D1_DATABASE_ID` / `WORKER_NAME` repo variables), `.github/workflows/deploy.yml` automatically builds (with Cargo cache), migrates D1, and deploys.
 
-### Updating a "Deploy to Cloudflare" Standalone Clone
+### Updating a Standalone Clone
 ```bash
 ./scripts/update-upstream.sh
 git push

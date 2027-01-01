@@ -147,10 +147,10 @@ Contents
 
 ## Deployment, setup, and upgrades
 
-- **Four install paths**: AI agent runbook (`AGENTS.md` +
+- **Three install paths**: AI agent runbook (`AGENTS.md` +
   `skills/setup-secretmessage/SKILL.md`), prebuilt WASM CLI
-  (`./scripts/deploy-prebuilt.sh`), 1-Click Deploy to Cloudflare button, and fork +
-  GitHub Actions (`.github/workflows/deploy.yml` with Cargo cache).
+  (`./scripts/deploy-prebuilt.sh`), and fork + GitHub Actions
+  (`.github/workflows/deploy.yml` with Cargo cache).
 - **Verified prebuilt releases**: `./scripts/deploy-prebuilt.sh` downloads
   `secretmessage-wasm.tar.gz` and `.sha256`, verifies SHA-256 checksums and GitHub
   Artifact Attestations (`gh attestation verify`; `SKIP_ATTESTATION=1` to bypass), rejects
