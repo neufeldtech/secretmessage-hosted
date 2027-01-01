@@ -161,6 +161,23 @@ Then open the printed `<WORKER_URL>/setup` URL in your browser to:
    - `SLACK_CLIENT_ID` (optional, for phone-only OAuth reinstalls)
 4. Trigger **Deploy Fork** (or push to `main`). GitHub Actions caches Cargo so repeat deploys take ~45 seconds, and updates are a single **Sync fork** click.
 
+### Multiple Slack workspaces in one Cloudflare account
+
+Each deployment is single-workspace by design. To run additional Slack workspaces in the same Cloudflare account without clashing on Worker or D1 names, give each instance its own name and config file (`--db-name` defaults to `<name>-db`):
+
+```bash
+./scripts/setup-config.sh --name secretmessage-acme -c wrangler.local.acme.jsonc
+openssl rand -base64 32 | ./node_modules/.bin/wrangler secret put APP_ENCRYPTION_KEY -c wrangler.local.acme.jsonc
+./scripts/deploy-prebuilt.sh -c wrangler.local.acme.jsonc
+# Later management commands also accept -c:
+./scripts/api-token.sh list -c wrangler.local.acme.jsonc
+./scripts/reset-app-tokens.sh --all -c wrangler.local.acme.jsonc
+```
+
+- **1-Click Deploy:** Rename `name` and `d1_databases[0].database_name` in the cloned `wrangler.jsonc` before deploying a second copy.
+- **Fork + GitHub Actions:** Set distinct `WORKER_NAME` and `D1_DATABASE_NAME` repository variables per fork.
+- **Shared rate-limit namespaces:** `ratelimits` `namespace_id` values (`1001` / `1002`) are account-scoped in Cloudflare, so IP-based buckets are shared across installs in the same account (harmless for most teams; change them per config if you want isolated buckets).
+
 ---
 
 ## Your First 60 Seconds

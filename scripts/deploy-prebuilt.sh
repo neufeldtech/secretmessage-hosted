@@ -5,19 +5,52 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UPSTREAM_REPO="${UPSTREAM_REPO:-neufeldtech/secretmessage-hosted}"
 ASSET_NAME="secretmessage-wasm.tar.gz"
 VERSION=""
+EXPLICIT_CONFIG=""
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  ./scripts/deploy-prebuilt.sh [--version vX.Y.Z] [--repo owner/name] [-c CONFIG_PATH]
+
+Options:
+  --version     Deploy a specific release tag (default: latest)
+  --repo        GitHub repo hosting prebuilt releases (default: neufeldtech/secretmessage-hosted)
+  -c, --config  Wrangler config file to deploy (defaults to wrangler.local.jsonc if present)
+  -h, --help    Show this help message
+EOF
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version)
+      [ $# -ge 2 ] || { usage; exit 1; }
       VERSION="$2"; shift 2 ;;
     --repo)
+      [ $# -ge 2 ] || { usage; exit 1; }
       UPSTREAM_REPO="$2"; shift 2 ;;
+    -c|--config)
+      [ $# -ge 2 ] || { usage; exit 1; }
+      EXPLICIT_CONFIG="$2"; shift 2 ;;
+    -h|--help)
+      usage; exit 0 ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--version vX.Y.Z] [--repo owner/name]" >&2
+      usage
       exit 1 ;;
   esac
 done
+
+LOCAL_CONFIG="${REPO_ROOT}/wrangler.local.jsonc"
+if [ -n "${EXPLICIT_CONFIG}" ]; then
+  case "${EXPLICIT_CONFIG}" in
+    /*) LOCAL_CONFIG="${EXPLICIT_CONFIG}" ;;
+    *) LOCAL_CONFIG="${REPO_ROOT}/${EXPLICIT_CONFIG}" ;;
+  esac
+  if [ ! -f "${LOCAL_CONFIG}" ]; then
+    echo "ERROR: Config file not found: ${EXPLICIT_CONFIG}" >&2
+    exit 1
+  fi
+fi
 
 cd "${REPO_ROOT}"
 
@@ -88,9 +121,8 @@ if [ -d "${TMP_DIR}/migrations" ] && [ ! -L "${TMP_DIR}/migrations" ]; then
   done
 fi
 
-# Use wrangler.local.jsonc without its `build` block when present so we keep
+# Use the selected local config without its `build` block when present so we keep
 # the user's database_id, Worker name, and vars without triggering Rust compilation.
-LOCAL_CONFIG="${REPO_ROOT}/wrangler.local.jsonc"
 DEPLOY_CONFIG="${REPO_ROOT}/wrangler.prebuilt.jsonc"
 if [ -f "${LOCAL_CONFIG}" ]; then
   DEPLOY_CONFIG="${TMP_DIR}/wrangler.prebuilt.local.jsonc"

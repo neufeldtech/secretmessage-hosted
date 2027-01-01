@@ -2,9 +2,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOCAL_CONFIG="${REPO_ROOT}/wrangler.local.jsonc"
-DEFAULT_DB_NAME="secretmessage-db"
 DEFAULT_WORKER_NAME="secretmessage"
+DEFAULT_CONFIG_NAME="wrangler.local.jsonc"
 
 cd "${REPO_ROOT}"
 
@@ -16,26 +15,62 @@ else
 fi
 
 WORKER_NAME="${WORKER_NAME:-$DEFAULT_WORKER_NAME}"
-DB_NAME="${D1_DB_NAME:-$DEFAULT_DB_NAME}"
+DB_NAME="${D1_DB_NAME:-}"
 SLACK_COMMAND="${SLACK_COMMAND:-/secret}"
 ALLOWED_TEAM_ID="${ALLOWED_TEAM_ID:-}"
+CONFIG_DISPLAY="${DEFAULT_CONFIG_NAME}"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  ./scripts/setup-config.sh [--name WORKER_NAME] [--db-name DB_NAME] [--command /secret] [--allowed-team-id T...] [-c CONFIG_PATH]
+
+Options:
+  --name             Worker name (default: secretmessage)
+  --db-name          D1 database name (default: <name>-db)
+  --command          Slack slash command (default: /secret)
+  --allowed-team-id  Optional Slack team ID to pin in vars
+  -c, --config       Output Wrangler config path (default: wrangler.local.jsonc)
+  -h, --help         Show this help message
+EOF
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --name)
+      [ $# -ge 2 ] || { usage; exit 1; }
       WORKER_NAME="$2"; shift 2 ;;
     --db-name)
+      [ $# -ge 2 ] || { usage; exit 1; }
       DB_NAME="$2"; shift 2 ;;
     --command)
+      [ $# -ge 2 ] || { usage; exit 1; }
       SLACK_COMMAND="$2"; shift 2 ;;
     --allowed-team-id)
+      [ $# -ge 2 ] || { usage; exit 1; }
       ALLOWED_TEAM_ID="$2"; shift 2 ;;
+    -c|--config)
+      [ $# -ge 2 ] || { usage; exit 1; }
+      CONFIG_DISPLAY="$2"; shift 2 ;;
+    -h|--help)
+      usage; exit 0 ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--name WORKER_NAME] [--db-name DB_NAME] [--command /secret] [--allowed-team-id T...]" >&2
+      usage
       exit 1 ;;
   esac
 done
+
+if [ -z "${DB_NAME}" ]; then
+  DB_NAME="${WORKER_NAME}-db"
+fi
+
+case "${CONFIG_DISPLAY}" in
+  /*) LOCAL_CONFIG="${CONFIG_DISPLAY}" ;;
+  *) LOCAL_CONFIG="${REPO_ROOT}/${CONFIG_DISPLAY}" ;;
+esac
+
+mkdir -p "$(dirname "${LOCAL_CONFIG}")"
 
 echo "==> Checking Cloudflare authentication..."
 "${WRANGLER_CMD[@]}" whoami >/dev/null
@@ -118,11 +153,15 @@ fs.writeFileSync(outPath, JSON.stringify(cfg, null, 2) + "\n");
 echo "==> Applying D1 migrations..."
 "${WRANGLER_CMD[@]}" d1 migrations apply DB --remote -c "${LOCAL_CONFIG}"
 
-echo "==> Done! Local config written to wrangler.local.jsonc (db: ${DB_NAME} / ${DB_ID})."
+echo "==> Done! Local config written to ${CONFIG_DISPLAY} (worker: ${WORKER_NAME}, db: ${DB_NAME} / ${DB_ID})."
 echo "    Remember to set the 3 required secrets before using Slack:"
-echo "      openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY -c wrangler.local.jsonc"
-echo "      npx wrangler secret put SLACK_SIGNING_SECRET -c wrangler.local.jsonc"
-echo "      npx wrangler secret put SLACK_BOT_TOKEN -c wrangler.local.jsonc"
+echo "      openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY -c ${CONFIG_DISPLAY}"
+echo "      npx wrangler secret put SLACK_SIGNING_SECRET -c ${CONFIG_DISPLAY}"
+echo "      npx wrangler secret put SLACK_BOT_TOKEN -c ${CONFIG_DISPLAY}"
 echo "    Then deploy the Worker:"
-echo "      ./scripts/deploy-prebuilt.sh        # fast prebuilt WASM (no Rust needed)"
-echo "      # or from source: ./scripts/build.sh && ./node_modules/.bin/wrangler deploy -c wrangler.local.jsonc"
+if [ "${CONFIG_DISPLAY}" = "${DEFAULT_CONFIG_NAME}" ]; then
+  echo "      ./scripts/deploy-prebuilt.sh        # fast prebuilt WASM (no Rust needed)"
+else
+  echo "      ./scripts/deploy-prebuilt.sh -c ${CONFIG_DISPLAY}  # fast prebuilt WASM (no Rust needed)"
+fi
+echo "      # or from source: ./scripts/build.sh && ./node_modules/.bin/wrangler deploy -c ${CONFIG_DISPLAY}"

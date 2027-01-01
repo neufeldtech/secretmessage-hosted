@@ -15,7 +15,9 @@
 .env.*
 !.env.example
 wrangler.local.jsonc
+wrangler.local.*.jsonc
 wrangler.local.toml
+wrangler.local.*.toml
 wrangler.prebuilt.local.jsonc
 *.local.jsonc
 slack/manifest.yaml

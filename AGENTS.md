@@ -32,7 +32,7 @@ This file is the authoritative runbook for coding agents helping a user deploy, 
 
 1. **Never** print, echo, commit, or write `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, `APP_ENCRYPTION_KEY`, `SLACK_CLIENT_SECRET`, or `SLACK_CONFIG_REFRESH_TOKEN` to logs, source files, or shell history arguments. Always pass secrets to `wrangler secret put` via stdin.
 2. **Never** log secret plaintext, `secret_id`, or raw Slack webhook payloads.
-3. **Never** commit `wrangler.local.jsonc`, `.dev.vars`, `slack/manifest.yaml`, or `build/`.
+3. **Never** commit `wrangler.local*.jsonc`, `.dev.vars`, `slack/manifest.yaml`, or `build/`.
 4. Use the project-local Wrangler v4 binary (`./node_modules/.bin/wrangler` or `npx wrangler`), **never** a stale global `wrangler` v2/v3 install.
 5. Do **not** add `strip = true` to `[profile.release]` in `Cargo.toml` (`worker-build` requires custom sections).
 
@@ -56,9 +56,9 @@ Check whether Rust is needed:
 ### Step 2: Create D1 Database & Local Config (Idempotent)
 ```bash
 ./scripts/setup-config.sh
-# Optional flags: --name my-secretmessage --db-name my-secretmessage-db --command /secret
+# Optional flags: --name my-secretmessage --db-name my-secretmessage-db --command /secret -c wrangler.local.myworkspace.jsonc
 ```
-This creates (or reuses) the D1 database, writes gitignored `wrangler.local.jsonc` with the real `database_id`, and runs all D1 migrations in `migrations/` remotely.
+This creates (or reuses) the D1 database (defaulting to `<name>-db`), writes gitignored `wrangler.local.jsonc` (or the path passed to `-c/--config`) with the real `database_id`, and runs all D1 migrations in `migrations/` remotely.
 
 ### Step 3: Auto-Generate and Set `APP_ENCRYPTION_KEY`
 Generate a strong random 256-bit key and pipe it directly to Cloudflare without printing it:
@@ -122,6 +122,15 @@ Offer to add `"ALLOWED_TEAM_ID": "<team_id>"` (and optional `"ADMIN_USER_IDS": "
 ---
 
 ## Update & Customization Flows
+
+### Running Multiple Slack Workspaces in One Cloudflare Account
+Each deployment is strictly single-workspace. Use a distinct Worker name and config file per workspace (`--db-name` automatically defaults to `<name>-db`):
+```bash
+./scripts/setup-config.sh --name secretmessage-acme -c wrangler.local.acme.jsonc
+openssl rand -base64 32 | ./node_modules/.bin/wrangler secret put APP_ENCRYPTION_KEY -c wrangler.local.acme.jsonc
+./scripts/deploy-prebuilt.sh -c wrangler.local.acme.jsonc
+```
+Pass `-c wrangler.local.acme.jsonc` to `wrangler secret put`, `./scripts/api-token.sh`, and `./scripts/reset-app-tokens.sh`. (`ratelimits` `namespace_id` values `1001`/`1002` are account-scoped in Cloudflare; override them per config if you want separate IP rate-limit buckets.)
 
 ### Updating a Prebuilt Install
 ```bash

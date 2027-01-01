@@ -179,12 +179,13 @@ Contents
   `migrations/0001_init.sql` through `migrations/0008_api_token_scoping.sql`.
 - **Daily expiration sweep**: Cron Trigger (`0 3 * * *` UTC) purges expired rows from
   D1.
-- **CLI scripts**: `scripts/setup-config.sh` (idempotent D1 provisioning, local
+- **CLI scripts**: `scripts/setup-config.sh` (idempotent D1 provisioning, `<name>-db`
+  auto-naming, `-c / --config` multi-workspace config files defaulting to
   `wrangler.local.jsonc`, and migrations), `scripts/build.sh` (release WASM build),
-  `scripts/deploy-prebuilt.sh` (verified prebuilt deploy/update), `scripts/doctor.sh`
-  (live `/health`, unsigned `401`, optional `auth.test`, and latest release check),
-  `scripts/api-token.sh` (`create`/`list`/`revoke` API tokens with expiry and scoping),
-  `scripts/reset-app-tokens.sh` (clear cached D1 OAuth/config tokens), and
+  `scripts/deploy-prebuilt.sh` (verified prebuilt deploy/update with `-c / --config`),
+  `scripts/doctor.sh` (live `/health`, unsigned `401`, optional `auth.test`, and latest
+  release check), `scripts/api-token.sh` (`create`/`list`/`revoke` API tokens with expiry
+  and scoping), `scripts/reset-app-tokens.sh` (clear cached D1 OAuth/config tokens), and
   `scripts/update-upstream.sh` (pull upstream updates for standalone clones).
 - **CI and release automation**: `.github/workflows/ci.yml` (`cargo fmt`, `clippy -D
   warnings`, `cargo test`, WASM build, and both `wrangler deploy --dry-run` checks),
