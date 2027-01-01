@@ -9,7 +9,7 @@
 > **Stop leaving passwords, API keys, and recovery codes in Slack history forever.**
 > Send one-time, self-destructing secrets in Slack or via bot-safe external web links — self-hosted in Rust on your own **Cloudflare Workers Free plan (`$0/mo`)** with zero plaintext stored in the database.
 
-[Screenshots](#see-it-in-action) · [Features](#features) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
+[Screenshots](#see-it-in-action) · [Features](#features) · [Full feature list](FEATURES.md) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
 
 ---
 
@@ -66,6 +66,8 @@
 - **Zero-knowledge split-key encryption:** AES-256-GCM + HKDF-SHA256 using a random `secret_id` that never touches D1 — only its SHA-256 `id_hash` (bound as GCM AAD) and ciphertext are stored, with a daily Cron cleanup sweep.
 - **Hardened out of the box:** Built-in Cloudflare Workers rate limiting (`PUBLIC_RATE_LIMITER` & `API_RATE_LIMITER` on Free plan & `*.workers.dev`), fail-closed admin checks (`ADMIN_USER_IDS` or Slack workspace admins), single-workspace pinning, and SLSA build provenance attestations on prebuilt releases.
 - **Built-in Doctor & mobile upgrades:** Check live health from `/` or Slack App Home (**🩺 Run Doctor**), with optional 1-tap Manifest Auto-Sync and single-workspace OAuth reinstalls on `/upgrade`.
+
+See [FEATURES.md](FEATURES.md) for the complete current-state capability list.
 
 ---
 

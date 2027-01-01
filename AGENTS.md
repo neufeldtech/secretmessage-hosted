@@ -164,15 +164,22 @@ At any time, edit Rust code under `crates/`, run `./scripts/build.sh && ./node_m
 
 ---
 
+## Keeping `FEATURES.md` in Sync
+
+Whenever you add, change, or remove any user-visible or operator-visible behavior (Slack UI, web endpoints, REST API limits/options, security/config vars, CLI scripts, migrations, or deployment flows), update [FEATURES.md](./FEATURES.md) following [skills/secretmessage-features/SKILL.md](./skills/secretmessage-features/SKILL.md). Keep it strictly current-state (no per-item version tags or dates) and verify every claim against source code.
+
+---
+
 ## Maintainer Release Process
 
 See [skills/release-secretmessage/SKILL.md](./skills/release-secretmessage/SKILL.md) for the full release skill. Quick summary:
 
 1. Ensure clean `main`, synced with `origin/main`, and `ci.yml` is green.
 2. Bump `[workspace.package].version` in `Cargo.toml` and `"version"` in `package.json` to match `X.Y.Z`, then refresh `package-lock.json` (`npm install --package-lock-only`) and `Cargo.lock` (`cargo test`). `.github/workflows/release.yml` fails immediately if the tag drifts from either version file.
-3. Run local checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test`, `./scripts/build.sh`, and both `wrangler deploy --dry-run` checks.
-4. Commit version changes (`chore(release): vX.Y.Z`), create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`), and push both `main` and `vX.Y.Z`.
-5. Watch `release.yml` (`gh run list --workflow release.yml --limit 3` / `gh run watch`) and verify `gh release view vX.Y.Z --json tagName,url,assets` includes both `secretmessage-wasm.tar.gz` and `secretmessage-wasm.tar.gz.sha256`.
+3. Audit [FEATURES.md](./FEATURES.md) in `audit` mode via [skills/secretmessage-features/SKILL.md](./skills/secretmessage-features/SKILL.md) and bump its `"as of version **X.Y.Z**"` header.
+4. Run local checks: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test`, `./scripts/build.sh`, and both `wrangler deploy --dry-run` checks.
+5. Commit version changes and `FEATURES.md` (`chore(release): vX.Y.Z`), create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`), and push both `main` and `vX.Y.Z`.
+6. Watch `release.yml` (`gh run list --workflow release.yml --limit 3` / `gh run watch`) and verify `gh release view vX.Y.Z --json tagName,url,assets` includes both `secretmessage-wasm.tar.gz` and `secretmessage-wasm.tar.gz.sha256`.
 
 ---
 

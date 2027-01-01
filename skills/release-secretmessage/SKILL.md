@@ -56,7 +56,14 @@ Keep these files in lockstep so `/health`'s `APP_VERSION` always matches the Git
    test "${CARGO_VER}" = "${VERSION}" && test "${PKG_VER}" = "${VERSION}"
    ```
 
-## 4. Run Local Verification Gates
+## 4. Audit `FEATURES.md`
+
+Run [skills/secretmessage-features/SKILL.md](../secretmessage-features/SKILL.md) in `audit` mode:
+
+- Inspect `git log "v<HEADER_VERSION>..HEAD" --oneline --stat` and reconcile any missing, changed, or removed capabilities in `FEATURES.md` against the code.
+- Bump the `as of version **X.Y.Z**` header in `FEATURES.md` to match the release version.
+
+## 5. Run Local Verification Gates
 
 ```bash
 cargo fmt --all -- --check
@@ -67,14 +74,15 @@ cargo test
 ./node_modules/.bin/wrangler deploy --dry-run -c wrangler.prebuilt.jsonc
 ```
 
-## 5. Commit, Tag, and Push
+## 6. Commit, Tag, and Push
 
 ```bash
 VERSION="X.Y.Z"
 TAG="v${VERSION}"
 
-# Only if version files changed:
+# Include FEATURES.md if modified by the audit step:
 git add Cargo.toml Cargo.lock package.json package-lock.json
+git add FEATURES.md  # if changed
 git commit -m "chore(release): ${TAG}"
 
 git tag -a "${TAG}" -m "Release ${TAG}"
@@ -84,7 +92,7 @@ git push origin "${TAG}"
 
 *(Never commit `build/`, `.dev.vars`, or `wrangler.local.jsonc`.)*
 
-## 6. Watch & Verify the Release Workflow
+## 7. Watch & Verify the Release Workflow
 
 ```bash
 gh run list --workflow release.yml --limit 3
@@ -96,7 +104,7 @@ Confirm **both** assets are attached to the published release:
 - `secretmessage-wasm.tar.gz`
 - `secretmessage-wasm.tar.gz.sha256`
 
-## 7. Recovery Rules
+## 8. Recovery Rules
 
 - **Never re-tag an already published release.** Cut a new patch release (`vX.Y.(Z+1)`) instead so checksums and user installs stay immutable.
 - **If `release.yml` failed *before* publishing a GitHub Release:** fix the issue on `main`, remove the failed tag locally and remotely, then re-tag on the fixed commit:
@@ -108,7 +116,7 @@ Confirm **both** assets are attached to the published release:
   git push origin "vX.Y.Z"
   ```
 
-## 8. Optional Post-Release Check
+## 9. Optional Post-Release Check
 
 Once published, you can test installing or upgrading from the prebuilt artifact (requires an authenticated Cloudflare account and `wrangler.local.jsonc`):
 
