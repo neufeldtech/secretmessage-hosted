@@ -1,12 +1,56 @@
 # <img src="assets/logo.svg" width="32" align="absmiddle" alt="Secret Message logo" /> Secret Message (Self-Hosted)
 
-Send one-time, self-destructing secret messages in Slack — rewritten in **Rust**, running natively on **Cloudflare Workers + D1**, and designed to run comfortably on the **Cloudflare Workers Free plan**.
+[![Release](https://img.shields.io/github/v/release/neufeldtech/secretmessage-hosted)](https://github.com/neufeldtech/secretmessage-hosted/releases/latest)
+[![CI](https://github.com/neufeldtech/secretmessage-hosted/actions/workflows/ci.yml/badge.svg)](https://github.com/neufeldtech/secretmessage-hosted/actions/workflows/ci.yml)
+[![Cloudflare Workers Free Plan](https://img.shields.io/badge/Cloudflare_Workers-Free_Plan-F38020?logo=cloudflare&logoColor=white)](#cloudflare-free-plan-fit)
+[![Rust + WASM](https://img.shields.io/badge/Rust-WASM-000000?logo=rust)](#security--architecture)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](#license)
 
-> **1 Worker → 1 Slack Workspace.** Zero plaintext secrets or API tokens in D1, minimal single-workspace scopes (`commands`, `chat:write`, `im:write`, `users:read`, `users:read.email`), split-key AES-256-GCM encryption with atomic burn-on-read, and an optional phone-first OAuth reinstall & Manifest Auto-Sync flow (when enabled, refreshed bot/config tokens are stored in D1 encrypted with domain-separated AES-256-GCM `t1:...`).
+> **Stop leaving passwords, API keys, and recovery codes in Slack history forever.**
+> Send one-time, self-destructing secrets in Slack or via bot-safe external web links — self-hosted in Rust on your own **Cloudflare Workers Free plan (`$0/mo`)** with zero plaintext stored in the database.
+
+[Features](#features) · [Why Self-Host?](#why-self-host) · [Quick Start](#quick-start) · [First 60 Seconds](#your-first-60-seconds) · [REST API](#rest-api-for-cicd) · [Security](#security--architecture)
+
+<!-- SCREENSHOTS: real Slack and web reveal screenshots will be added in Stage 3 under assets/screenshots/ -->
 
 ---
 
-## Option 1: Let an AI Agent Set It Up (Fastest — ~99% Automated)
+## Features
+
+- **Burn-on-read Slack envelopes:** Type `/secret` in any channel or DM; recipients reveal the secret once in a private ephemeral message (`plain_text`, chunked up to 10,000 chars) while the envelope and D1 record are atomically deleted.
+- **Bot-safe external one-time links (`/s`):** Share secrets with contractors, clients, or guests outside Slack — the key stays in the URL `#fragment` (never logged or sent on `GET /s`), requires an explicit **Reveal Secret** click so link unfurlers and email scanners never burn it, and supports **DM-on-open alerts** plus instant revocation.
+- **Personal defaults in Slack App Home:** Every teammate configures their own inline `/secret <text>` mode (pre-filled composer vs. instant send), default expiry (`4h` / `1d` / `7d` / `14d` / `30d`), and default delivery mode, and can view or revoke their unopened external links.
+- **Per-vendor REST API for CI/CD:** Create independently revocable, expiring, target-scoped Bearer tokens (in Slack or via CLI) so GitHub Actions, PagerDuty, or scripts can deliver burn-on-read secrets to Slack channels, user DMs, emails, or external links.
+- **Zero-knowledge split-key encryption:** AES-256-GCM + HKDF-SHA256 using a random `secret_id` that never touches D1 — only its SHA-256 `id_hash` (bound as GCM AAD) and ciphertext are stored, with a daily Cron cleanup sweep.
+- **Hardened out of the box:** Built-in Cloudflare Workers rate limiting (`PUBLIC_RATE_LIMITER` & `API_RATE_LIMITER` on Free plan & `*.workers.dev`), fail-closed admin checks (`ADMIN_USER_IDS` or Slack workspace admins), single-workspace pinning, and SLSA build provenance attestations on prebuilt releases.
+- **Built-in Doctor & mobile upgrades:** Check live health from `/` or Slack App Home (**🩺 Run Doctor**), with optional 1-tap Manifest Auto-Sync and single-workspace OAuth reinstalls on `/upgrade`.
+
+---
+
+## Why Self-Host?
+
+| | Secret Message (Self-Hosted) | Typical SaaS Secret Tools |
+| --- | --- | --- |
+| **Monthly cost** | **`$0/mo`** (Cloudflare Workers Free Plan) | Per-seat SaaS subscription |
+| **Data custody** | Runs exclusively in your Cloudflare account; zero plaintext in D1 | Third-party vendor servers |
+| **Workspace isolation** | **1 Worker → 1 Slack workspace**, minimal scopes | Multi-tenant SaaS bot |
+| **CI/CD REST API** | Included with expiring & target-scoped tokens | Often paid/enterprise tier |
+| **Auditability** | MIT open source, pure Rust/WASM, SLSA-attested releases | Closed source |
+
+---
+
+## Quick Start
+
+### Which install method fits you?
+
+| Method | Time | Local Rust? | Best for |
+| --- | --- | --- | --- |
+| **Option 1: AI Agent (Recommended)** | ~2 min | No | Fastest hands-off setup (Claude Code, Codex, Cursor, Antigravity) |
+| **Option 2: Prebuilt WASM CLI** | ~2 min | No | Direct terminal deploy with verified SHA-256 + SLSA attestation |
+| **Option 3: 1-Click Deploy to Cloudflare** | ~5 min | No (Workers Builds) | Browser-first setup with auto-deploys on push |
+| **Option 4: Fork + GitHub Actions** | ~3 min | No (CI build) | Team forks with 1-click "Sync fork" auto-deploys |
+
+### Option 1: Let an AI Agent Set It Up (~2 min)
 
 Paste this prompt into Claude Code, Codex, Cursor, Antigravity, or any terminal-capable coding agent:
 
@@ -17,32 +61,38 @@ using prebuilt WASM (no local Rust needed). Walk me through only the Slack click
 steps when my Worker /setup URL is ready, then verify with scripts/doctor.sh.
 ```
 
----
+### Option 2: Prebuilt WASM CLI (~2 min, no Rust needed)
 
-## Option 2: 1-Click Deploy to Cloudflare
+```bash
+git clone https://github.com/neufeldtech/secretmessage-hosted
+cd secretmessage-hosted
+npm install
+npx wrangler login
+./scripts/setup-config.sh
+openssl rand -base64 32 | ./node_modules/.bin/wrangler secret put APP_ENCRYPTION_KEY -c wrangler.local.jsonc
+./scripts/deploy-prebuilt.sh
+```
+
+Then open the printed `<WORKER_URL>/setup` URL in your browser to:
+1. Click **Create Slack App from Manifest** and install to your workspace.
+2. Copy and run the two Slack secret commands (`SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN`, appending `-c wrangler.local.jsonc`).
+3. Open **Event Subscriptions** in your Slack App settings, click **Retry**, and **Save Changes**.
+4. Run `./scripts/doctor.sh <WORKER_URL>` to confirm everything is green.
+
+### Option 3: 1-Click Deploy to Cloudflare (~5 min)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/neufeldtech/secretmessage-hosted)
 
-1. Click **Deploy to Cloudflare** — Cloudflare clones the repo to your GitHub account, compiles Rust via Workers Builds, auto-provisions D1, and deploys. *(Note: cold Rust builds take ~4–6 minutes on Workers Builds, well within the 3,000 free build minutes/month.)*
+1. Click **Deploy to Cloudflare** — Cloudflare clones the repo to your GitHub account, compiles Rust via Workers Builds, auto-provisions D1, and deploys. *(Cold Rust builds take ~4–6 minutes on Workers Builds, well within the 3,000 free build minutes/month.)*
 2. Generate and set `APP_ENCRYPTION_KEY`:
    ```bash
    openssl rand -base64 32 | npx wrangler secret put APP_ENCRYPTION_KEY
    ```
-3. Visit `https://<your-worker>.workers.dev/setup` and click **Create Slack App from Manifest**. *(Optional: download the bot icon from `https://<your-worker>.workers.dev/logo.png` or `assets/logo.png` and upload it under **Basic Information → Display Information → App Icon & Preview** — Slack manifests can't set an icon URL automatically.)*
-4. Install the app to your Slack workspace and set the 2 Slack secrets:
-   ```bash
-   npx wrangler secret put SLACK_SIGNING_SECRET
-   npx wrangler secret put SLACK_BOT_TOKEN
-   ```
-   Then open **Event Subscriptions** in your Slack App settings, click **Retry**, and click **Save Changes** so App Home events verify against your new `SLACK_SIGNING_SECRET`.
-5. Verify everything (or click **Run Doctor Check** on `https://<your-worker>.workers.dev/` or inside Slack **App Home**):
-   ```bash
-   ./scripts/doctor.sh https://<your-worker>.workers.dev
-   ```
+3. Visit `https://<your-worker>.workers.dev/setup` and click **Create Slack App from Manifest**. *(Optional: download the bot icon from `/logo.png?download=1` and upload it under **Basic Information → Display Information → App Icon & Preview** — Slack manifests cannot set an icon URL automatically.)*
+4. Install the app to your Slack workspace, set `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN`, then open **Event Subscriptions** in your Slack App settings, click **Retry**, and click **Save Changes**.
+5. Verify with `./scripts/doctor.sh https://<your-worker>.workers.dev` (or click **Run Doctor Check** on `/` or inside Slack **App Home**).
 
----
-
-## Option 3: Fork + Auto-Deploy via GitHub Actions
+### Option 4: Fork + Auto-Deploy via GitHub Actions (~3 min)
 
 1. Fork this repository on GitHub.
 2. Add repository secrets under **Settings → Secrets and variables → Actions**:
@@ -54,7 +104,44 @@ steps when my Worker /setup URL is ready, then verify with scripts/doctor.sh.
    - `D1_DATABASE_ID` (your D1 UUID; omit only if auto-creating via wrangler)
    - `SLACK_COMMAND` (default `/secret`)
    - `ALLOWED_TEAM_ID` (recommended once installed)
+   - `ADMIN_USER_IDS` (optional comma-separated Slack user IDs)
+   - `PUBLIC_ORIGIN` (optional canonical HTTPS origin)
+   - `SLACK_CLIENT_ID` (optional, for phone-only OAuth reinstalls)
 4. Trigger **Deploy Fork** (or push to `main`). GitHub Actions caches Cargo so repeat deploys take ~45 seconds, and updates are a single **Sync fork** click.
+
+---
+
+## Your First 60 Seconds
+
+Once `./scripts/doctor.sh` passes:
+
+1. Type `/secret` in a DM to yourself — send a test secret in Slack and click **Read message** to see atomic burn-on-read in action.
+2. Try **External one-time link (DM me when opened)** — open the `/s#...` URL in a private browser tab to verify the click-to-reveal page and DM alert.
+3. Open **Secret Message → Home** in the Slack sidebar to set your defaults and tap **🩺 Run Doctor**.
+4. *(Optional)* Pin `ALLOWED_TEAM_ID`, `ADMIN_USER_IDS`, and `PUBLIC_ORIGIN` in your Wrangler `vars`, then let your team know `/secret` is live.
+
+---
+
+## REST API for CI/CD
+
+Manage independently revocable bearer tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) — either directly in Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, showing the raw `sm_...` token once in a read-only section modal so Slack never echoes it back) or via the CLI ([`scripts/api-token.sh`](scripts/api-token.sh)).
+
+Tokens support optional expiration (`--expires-in-days 1..3650`; Slack UI defaults to 90 days) and least-privilege delivery scoping (`--modes channel,user,email,link` and `--targets C0123ABCD,#ops-alerts,user@example.com`).
+
+```bash
+./scripts/api-token.sh create --name "GitHub Actions" --expires-in-days 90 --modes channel --targets C0123ABCD
+./scripts/api-token.sh list
+./scripts/api-token.sh revoke "GitHub Actions"
+
+curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
+  -H "Authorization: Bearer sm_..." \
+  -H "Content-Type: application/json" \
+  -d '{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD","expires_in_seconds":3600}'
+```
+
+- **Targets:** Pass exactly one of `channel` (ID `C...`/`G...` recommended — immutable and reliable for private channels; lowercase names like `#ops-alerts` are also accepted), `user` (`U...`/`W...`), `email`, or `"link": true` (returns a bot-safe external URL `https://<worker>/s#<secret_id>`).
+- **Attribution:** Delivered Slack envelopes always show the token's registered `name` from D1 (non-spoofable).
+- **Expiry & revocation:** Optional `label`, `expires_in_seconds`, or `expires_at` (up to 30 days; default 7 days). Call `DELETE /api/v1/secrets/<id_hash>` with the same token to revoke an unopened secret.
 
 ---
 
@@ -70,32 +157,14 @@ Switching between prebuilt releases and custom source builds at any time keeps t
 
 ---
 
-## How It Works (Security & Architecture)
+## Security & Architecture
 
-- **Split-key + pepper AES-256-GCM:** Each secret generates a fresh 256-bit `secret_id` (URL-safe base64) and 96-bit nonce via Web Crypto.
-  - The `secret_id` lives **only** inside Slack's button payload — never in D1.
-  - D1 stores only `id_hash = SHA-256("secretmessage:v1:id:" || secret_id)` and `v1:` ciphertext derived via HKDF-SHA256 from `secret_id` + `APP_ENCRYPTION_KEY`.
-  - `id_hash` is bound as GCM Additional Authenticated Data (AAD).
-- **Atomic burn-on-read:** Reading executes `DELETE FROM secrets WHERE id_hash = ?1 RETURNING ciphertext, expires_at`, preventing double-reads and shrinking D1 usage to 1 query per reveal.
-- **Zero-secret logging:** Plaintext, `secret_id`, signing secrets, bot tokens, peppers, and raw webhook payloads are never logged.
-- **SSRF, replay & rate-limit protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window (overflow-safe `abs_diff`). Outbound `response_url` posts strictly require `https://hooks.slack.com/` on the default port under `/commands/` or `/actions/`. Built-in Cloudflare Workers Rate Limiting bindings (`PUBLIC_RATE_LIMITER` 30 req/60s, `API_RATE_LIMITER` 60 req/60s) protect public reveal/status/upgrade/OAuth routes and authenticated API endpoints with zero WAF configuration required (even on `*.workers.dev` and the Free plan).
-- **Minimal single-workspace scopes & strict pinning:** `commands` for slash/modal flows plus `chat:write`, `im:write`, `users:read`, and `users:read.email` for REST API delivery and link-open DM alerts. No `teams` table and zero Slack tokens in D1 by default (optional single-workspace OAuth v2 & Manifest API auto-sync encrypt operational tokens with domain-separated AES-256-GCM `t1:...` in `app_state`, pinned write-once to `team_id` and `app_id`, with automatic fallback to static Wrangler secrets if a D1 token fails auth/rotation and `./scripts/reset-app-tokens.sh` to clear cached tokens).
-- **Fail-closed admin auth, mobile upgrade helper (`/upgrade`) & built-in Doctor (`/` + App Home):** Admin actions (API token management, `/upgrade` diagnostics, live Doctor checks) require either explicit membership in `ADMIN_USER_IDS` or Slack workspace admin/owner status via `users.info` (failing closed if `users:read` is missing or lookup fails). Slack admin links hand off short-lived tokens in the URL `#fragment` (`POST /upgrade/session` → `__Host-sm_upgrade_session` cookie + session-bound HMAC CSRF tokens on `POST /upgrade/sync-manifest` and `POST /oauth/install`). Unauthenticated `GET /health` and `GET /` expose only minimal readiness status. Optionally set `PUBLIC_ORIGIN` (canonical HTTPS origin), `ADMIN_SIGNING_KEY` (separate signing key), and `APP_ENCRYPTION_KEY_PREV` (zero-downtime key rotation decrypt fallback). Passively detects missing bot scopes (via Slack's `x-oauth-scopes` response header), revoked tokens, and disabled App Home tabs, surfacing a non-blocking **Update App** banner inside `/secret`, **Personal Settings**, and App Home. Works immediately with 1-tap **Copy Latest Manifest YAML** + direct links to Slack settings; optionally add `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, and `SLACK_CONFIG_REFRESH_TOKEN` for 1-tap Manifest API auto-sync and phone-only single-workspace OAuth reinstalls (`/oauth/install` → `/oauth/callback`).
-- **Per-vendor REST API (with expiry & scoping):** Manage independently revocable API tokens stored strictly as domain-separated SHA-256 hashes in D1 (`api_tokens`) — either directly in Slack (**App Home** or `/secret` → **⚙️ Settings** → **Manage Tokens**, showing the raw `sm_...` token once in a read-only section modal so Slack never echoes it back) or via the CLI (`./scripts/api-token.sh`). Tokens support optional expiration (`--expires-in-days 1..3650`; Slack UI defaults to 90 days) and least-privilege delivery scoping (`--modes channel,user,email,link` and `--targets C0123ABCD,#ops-alerts,user@example.com`). Delivered Slack envelopes display the token's registered `name` (non-spoofable attribution), and `DELETE /api/v1/secrets/:id_hash` only allows the owning token to revoke an unopened secret.
-  ```bash
-  ./scripts/api-token.sh create --name "GitHub Actions" --expires-in-days 90 --modes channel --targets C0123ABCD
-  ./scripts/api-token.sh list
-  ./scripts/api-token.sh revoke "GitHub Actions"
-
-  curl -X POST https://<your-worker>.workers.dev/api/v1/secrets \
-    -H "Authorization: Bearer sm_..." \
-    -H "Content-Type: application/json" \
-    -d '{"secret":"temp-password","label":"Staging DB","channel":"C0123ABCD","expires_in_seconds":3600}'
-  ```
-  Targets: pass exactly one of `channel` (ID `C...`/`G...` recommended — immutable and reliable for private channels; lowercase names like `#ops-alerts` are also accepted), `user` (`U...`/`W...`), `email`, or `"link": true` (returns a bot-safe external URL `https://<worker>/s#<secret_id>`). Optional `label`, `expires_in_seconds`, or `expires_at` (up to 30 days; default 7 days).
-- **External one-time web links (`/s#<secret_id>`):** Choose **External one-time link** in `/secret` (with optional DM alert when opened and an ephemeral **Revoke link** button) or pass `"link": true` to `POST /api/v1/secrets`. The `secret_id` stays in the URL `#fragment` (never sent on `GET /s` or logged), and the page verifies status via SHA-256 `id_hash` before waiting for an explicit **Reveal Secret** click — so link-preview bots and email scanners never burn the secret.
-- **Automatic cleanup:** Daily Cron Trigger (`0 3 * * *` UTC) deletes expired rows from D1.
-- **Block Kit UI & per-user defaults:** `/secret` opens the Block Kit composer by default (pre-filling any trailing text), with an inline **Quick expiry** dropdown (`4h` / `1d` / `7d` / `14d` / `30d`), local-timezone date/time picker (up to 30 days), optional label, delivery selector (Slack channel or external one-time link), a separated **Personal settings** row (**⚙️ Settings**), and chunked `plain_text` ephemeral reveal (`emoji: false`, preventing accidental `@here` pings or formatting bugs). Each Slack user can configure their inline `/secret <text>` behavior (open pre-filled modal vs. send immediately), default expiry (`4h`, `1d`, `7d`, `14d`, `30d`), and default delivery mode from **⚙️ Settings** inside the modal or the **App Home** tab (which also lists and revokes their active external links; requires enabling **App Home** + **Event Subscriptions** pointing at `/events` with `app_home_opened`). Supports up to 3,000 chars in the Slack modal and up to 10,000 chars for instant sends or the REST API.
+- **Split-key + pepper AES-256-GCM:** Each secret generates a fresh 256-bit `secret_id` (URL-safe base64) and 96-bit nonce via Web Crypto. The `secret_id` lives **only** inside Slack's button payload or URL `#fragment` — never in D1. D1 stores only `id_hash = SHA-256("secretmessage:v1:id:" || secret_id)` (bound as GCM AAD) and `v1:` ciphertext derived via HKDF-SHA256 from `secret_id` + `APP_ENCRYPTION_KEY`. Derived signing/encryption keys and rejected plaintext buffers are zeroized with `zeroize`, and comparisons use `subtle`.
+- **Atomic burn-on-read & daily cleanup:** Reading executes `DELETE FROM secrets WHERE id_hash = ?1 AND delivery_mode = ?2 RETURNING ...`, preventing double-reads in 1 D1 query. A daily Cron Trigger (`0 3 * * *` UTC) deletes expired rows.
+- **Zero-secret logging:** Plaintext, `secret_id`, raw API tokens, signing secrets, bot tokens, peppers, and raw webhook payloads are never logged.
+- **SSRF, replay & rate-limit protection:** Every Slack request verifies HMAC-SHA256 (`v0=...`) within a ±300s timestamp window (overflow-safe `abs_diff`). Outbound `response_url` posts strictly require `https://hooks.slack.com/` on the default port under `/commands/` or `/actions/`. Built-in Cloudflare Workers Rate Limiting bindings (`PUBLIC_RATE_LIMITER` 30 req/60s, `API_RATE_LIMITER` 60 req/60s) protect public reveal/status/upgrade/OAuth routes and authenticated API endpoints with zero WAF configuration required (works on `*.workers.dev` and the Free plan).
+- **Fail-closed admin auth & single-workspace pinning:** Admin actions (API token management, `/upgrade` diagnostics, live Doctor checks) require explicit membership in `ADMIN_USER_IDS` or Slack workspace admin/owner status via `users.info` (failing closed if `users:read` is absent or lookup fails). Slack admin links hand off short-lived tokens via URL `#fragment` (`POST /upgrade/session` → `__Host-sm_upgrade_session` cookie + session-bound HMAC CSRF tokens on `POST /upgrade/sync-manifest` and `POST /oauth/install`). Unauthenticated `GET /health` and `GET /` expose only minimal readiness status. Single-workspace OAuth v2 & Manifest Auto-Sync encrypt operational tokens with domain-separated AES-256-GCM (`t1:...`) in `app_state`, pinned write-once to `team_id` and `app_id`, with automatic fallback to static Wrangler secrets on disconnect/rotation error.
+- **Optional hardening & operations:** Set `PUBLIC_ORIGIN` (canonical HTTPS origin), `ADMIN_SIGNING_KEY` (separate signing key), and `APP_ENCRYPTION_KEY_PREV` (zero-downtime key rotation decrypt fallback). Use `./scripts/reset-app-tokens.sh` to clear cached D1 OAuth/config tokens at any time.
 
 ---
 
@@ -105,10 +174,11 @@ Switching between prebuilt releases and custom source builds at any time keeps t
 | --- | --- | --- |
 | Worker requests | 100,000 / day | Tens to hundreds / day |
 | CPU time / request | 10 ms | < 1 ms (pure Rust WASM) |
+| Rate Limiting bindings | Included | 2 bindings (`PUBLIC_RATE_LIMITER`, `API_RATE_LIMITER`) |
 | D1 reads / day | 5,000,000 / day | Hundreds / day |
 | D1 writes / day | 100,000 / day | Tens to hundreds / day |
 | Cron triggers | 3 / Worker | 1 / Worker (daily sweep) |
-| Worker size | 64 MiB uncompressed | ~0.5–1.5 MiB WASM |
+| Worker size | 64 MiB uncompressed | ~0.4–1.2 MiB WASM (~411 KiB gzip) |
 
 ---
 
