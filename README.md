@@ -290,4 +290,4 @@ cargo test
 
 ## License
 
-MIT — Copyright (c) 2026 Jordan Neufeld.
+MIT — Copyright (c) 2027 Jordan Neufeld.
